@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Kitchen Sink Labs
+//
+// High-performance WebAssembly SIMD128 DSP engine for a9000-sdr WebGL2 GUI.
+// Computes Hann-windowed FFT spectra (live + EMA + peak hold), CS16/CS8 IQ
+// unpacking, and 2x2 MIMO zero-lag / multi-lag phase coherence.
+
+import { A9000_DSP_WASM_B64 } from './a9000_dsp_wasm.js';
+
+const PAGE = 65536;
+const MAX_BURST = 4096;
+const MAX_LAG = 8;
+
+let compiledModule = null;
+
+function getModule() {
+  if (compiledModule) return compiledModule;
+  const bin = atob(A9000_DSP_WASM_B64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  compiledModule = new WebAssembly.Module(bytes);
+  return compiledModule;
+}
+
+/** Build DIF twiddle table matching pass2 / pass4 in gui/wasm/a9000_dsp.c. */
+function buildTwiddles(n) {
+  const tw = new Float32Array(2 * n);
+  let off = 0;
+  let B = n;
+  if ((Math.clz32(n) ^ 31) & 1) {
+    const h = n >> 1;
+    for (let j = 0; j < h; j++) {
+      const a = (-Math.PI * j) / h;
+      tw[off + j] = Math.cos(a);
+      tw[off + h + j] = Math.sin(a);
+    }
+    off += n;
+    B = h;
+  }
+  for (; B >= 16; B >>= 2) {
+    const q = B >> 2;
+    for (let j = 0; j < q; j++) {
+      const a1 = (-Math.PI * j) / (2 * q);
+      const a2 = (-Math.PI * j) / q;
+      tw[off + j] = Math.cos(a1);
+      tw[off + q + j] = Math.sin(a1);
+      tw[off + 2 * q + j] = Math.cos(a2);
+      tw[off + 3 * q + j] = Math.sin(a2);
+    }
+    off += B;
+  }
+  return tw;
+}
+
+/** Bit-reversal + FFT-shift permutation: shifted bin k -> bit-reversed index. */
+function buildShiftedBitRev(n) {
+  const bits = 31 - Math.clz32(n);
+  const perm = new Uint32Array(n);
+  const half = n >> 1;
+  for (let k = 0; k < n; k++) {
+    const bin = (k + half) & (n - 1); // bin 0 (DC) lands at k = n/2
+    let r = 0;
+    let x = bin;
+    for (let b = 0; b < bits; b++) {
+      r = (r << 1) | (x & 1);
+      x >>= 1;
+    }
+    perm[k] = r;
+  }
+  return perm;
+}
+
+export class A9000Dsp {
+  constructor() {
+    const mod = getModule();
+    // 512 KiB linear memory is plenty for 4096-sample buffers + FFT tables + MIMO scratch
+    this.memory = new WebAssembly.Memory({ initial: 8 });
+    this.instance = new WebAssembly.Instance(mod, { env: { memory: this.memory } });
+    this.ex = this.instance.exports;
+    let ptr = (Number(this.ex.__heap_base.value) + 15) & ~15;
+    const alloc = (bytes) => {
+      const p = ptr;
+      ptr = (ptr + bytes + 15) & ~15;
+      if (ptr > this.memory.buffer.byteLength) {
+        this.memory.grow(Math.ceil((ptr - this.memory.buffer.byteLength) / PAGE));
+      }
+      return p;
+    };
+
+    // Scratch arenas in WASM memory (16-byte aligned for SIMD128)
+    this.pIn0     = alloc(MAX_BURST * 4);       // up to 4096 CS16 samples = 16 KiB
+    this.pIn1     = alloc(MAX_BURST * 4);       // Ch1 raw input
+    this.pWin     = alloc(MAX_BURST * 4);       // window (max 2048 floats)
+    this.pRe      = alloc(MAX_BURST * 4);       // FFT real scratch
+    this.pIm      = alloc(MAX_BURST * 4);       // FFT imag scratch
+    this.pTw      = alloc(MAX_BURST * 8);       // DIF twiddles (2 * n floats)
+    this.pSum     = alloc(MAX_BURST * 4);       // accumulated power
+    this.pPeak    = alloc(MAX_BURST * 4);       // peak power
+    this.pIq0     = alloc(MAX_BURST * 8);       // unpacked c32 Ch0 (up to 4096 * 8 = 32 KiB)
+    this.pIq1     = alloc(MAX_BURST * 8);       // unpacked c32 Ch1
+    this.pLagRe   = alloc((2 * MAX_LAG + 1) * 4);
+    this.pLagIm   = alloc((2 * MAX_LAG + 1) * 4);
+    this.pMeta    = alloc(16);
+
+    const buf = this.memory.buffer;
+    this.u8In0   = new Uint8Array(buf, this.pIn0, MAX_BURST * 4);
+    this.u8In1   = new Uint8Array(buf, this.pIn1, MAX_BURST * 4);
+    this.f32Win  = new Float32Array(buf, this.pWin, MAX_BURST);
+    this.f32Tw   = new Float32Array(buf, this.pTw, MAX_BURST * 2);
+    this.f32Sum  = new Float32Array(buf, this.pSum, MAX_BURST);
+    this.f32Peak = new Float32Array(buf, this.pPeak, MAX_BURST);
+    this.f32Iq0  = new Float32Array(buf, this.pIq0, MAX_BURST * 2);
+    this.f32Iq1  = new Float32Array(buf, this.pIq1, MAX_BURST * 2);
+    this.f32LagRe = new Float32Array(buf, this.pLagRe, 2 * MAX_LAG + 1);
+    this.f32LagIm = new Float32Array(buf, this.pLagIm, 2 * MAX_LAG + 1);
+    this.f32Meta  = new Float32Array(buf, this.pMeta, 4);
+
+    this.fftSize = 0;
+    this.perm = null;
+    this.winSumSq = 1.0;
+    this.emaDb = [null, null];
+    this.peakHoldDb = [null, null];
+
+    this.setFftSize(1024);
+  }
+
+  setFftSize(n) {
+    if (n === this.fftSize) return;
+    this.fftSize = n;
+    this.perm = buildShiftedBitRev(n);
+    const tw = buildTwiddles(n);
+    this.f32Tw.set(tw, 0);
+
+    // Hann window normalized so a full-scale complex tone reads 0 dBFS
+    let wsum = 0.0;
+    for (let i = 0; i < n; i++) {
+      const w = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / n));
+      this.f32Win[i] = w;
+      wsum += w;
+    }
+    this.coherentGain = wsum;
+    this.resetHold();
+  }
+
+  resetHold() {
+    this.emaDb = [null, null];
+    this.peakHoldDb = [null, null];
+  }
+
+  /**
+   * Compute shifted dBFS spectrum for a raw burst (CS16 or CS8) on channel `chIdx` (0 or 1).
+   * Uses 50% overlapped FFT segments across the burst for lower variance.
+   * Returns { instantDb: Float32Array, avgDb: Float32Array, peakDb: Float32Array, elapsedUs: number }.
+   */
+  computeSpectrum(rawBytes, numSamples, isCs8, chIdx = 0, emaAlpha = 0.35) {
+    const t0 = performance.now();
+    const n = Math.min(this.fftSize, numSamples);
+    if (n !== this.fftSize) this.setFftSize(n);
+
+    const bytesPerSamp = isCs8 ? 2 : 4;
+    const totalBytes = numSamples * bytesPerSamp;
+    this.u8In0.set(rawBytes.subarray(0, totalBytes), 0);
+
+    // Zero power accumulators
+    this.f32Sum.fill(0, 0, n);
+    this.f32Peak.fill(0, 0, n);
+
+    const hop = n >> 1;
+    let segs = 0;
+    for (let off = 0; off + n <= numSamples; off += hop) {
+      const inPtr = this.pIn0 + off * bytesPerSamp;
+      if (isCs8) {
+        this.ex.psd_i8(inPtr, this.pWin, this.pRe, this.pIm, this.pTw, n, this.pSum, this.pPeak);
+      } else {
+        this.ex.psd_i16(inPtr, this.pWin, this.pRe, this.pIm, this.pTw, n, this.pSum, this.pPeak);
+      }
+      segs++;
+    }
+    if (segs === 0) segs = 1;
+
+    const fullScale = isCs8 ? 128.0 : 32768.0;
+    const norm = 1.0 / (segs * (this.coherentGain * fullScale) ** 2);
+    const invLn10 = 10.0 / Math.LN10;
+
+    const instantDb = new Float32Array(n);
+    const perm = this.perm;
+    const sumArr = this.f32Sum;
+    for (let k = 0; k < n; k++) {
+      const p = sumArr[perm[k]] * norm;
+      instantDb[k] = p > 1e-15 ? Math.log(p) * invLn10 : -150.0;
+    }
+
+    if (!this.emaDb[chIdx] || this.emaDb[chIdx].length !== n) {
+      this.emaDb[chIdx] = new Float32Array(instantDb);
+      this.peakHoldDb[chIdx] = new Float32Array(instantDb);
+    } else {
+      const ema = this.emaDb[chIdx];
+      const pk = this.peakHoldDb[chIdx];
+      const oneMinus = 1.0 - emaAlpha;
+      for (let k = 0; k < n; k++) {
+        const v = instantDb[k];
+        ema[k] = emaAlpha * v + oneMinus * ema[k];
+        if (v > pk[k]) pk[k] = v;
+      }
+    }
+
+    return {
+      instantDb,
+      avgDb: new Float32Array(this.emaDb[chIdx]),
+      peakDb: new Float32Array(this.peakHoldDb[chIdx]),
+      elapsedUs: (performance.now() - t0) * 1000.0,
+    };
+  }
+
+  /** Unpack up to `maxSamples` complex samples from raw CS16/CS8 into a new normalized c32 Float32Array. */
+  unpackIQ(rawBytes, numSamples, isCs8, maxSamples = 1024) {
+    const count = Math.min(numSamples, maxSamples);
+    const bytesPerSamp = isCs8 ? 2 : 4;
+    this.u8In0.set(rawBytes.subarray(0, count * bytesPerSamp), 0);
+    if (isCs8) {
+      this.ex.unpack_i8_c32(this.pIn0, this.pIq0, count);
+    } else {
+      this.ex.unpack_i16_c32(this.pIn0, this.pIq0, count);
+    }
+    return new Float32Array(this.f32Iq0.subarray(0, count * 2));
+  }
+
+  /**
+   * Unpack both MIMO channels and compute exact mean-removed RMS, isolation,
+   * zero-lag coherence |rho(0)|, phase delta (deg), and lag profile [-maxLag..+maxLag].
+   */
+  computeMimo(rawCh0, rawCh1, numSamples, isCs8, maxLag = 8) {
+    const L = Math.min(maxLag, MAX_LAG);
+    const bytesPerSamp = isCs8 ? 2 : 4;
+    const totalBytes = numSamples * bytesPerSamp;
+    this.u8In0.set(rawCh0.subarray(0, totalBytes), 0);
+    this.u8In1.set(rawCh1.subarray(0, totalBytes), 0);
+    if (isCs8) {
+      this.ex.unpack_i8_c32(this.pIn0, this.pIq0, numSamples);
+      this.ex.unpack_i8_c32(this.pIn1, this.pIq1, numSamples);
+    } else {
+      this.ex.unpack_i16_c32(this.pIn0, this.pIq0, numSamples);
+      this.ex.unpack_i16_c32(this.pIn1, this.pIq1, numSamples);
+    }
+    this.ex.mimo_xcorr_lags(this.pIq0, this.pIq1, numSamples, L, this.pLagRe, this.pLagIm, this.pMeta);
+
+    const nLags = 2 * L + 1;
+    const lagMag = new Float32Array(nLags);
+    for (let i = 0; i < nLags; i++) {
+      lagMag[i] = Math.hypot(this.f32LagRe[i], this.f32LagIm[i]);
+    }
+    const re0 = this.f32LagRe[L];
+    const im0 = this.f32LagIm[L];
+    const rho0 = Math.hypot(re0, im0);
+    const phaseDeg = (Math.atan2(im0, re0) * 180.0) / Math.PI;
+    const rms0 = this.f32Meta[0];
+    const rms1 = this.f32Meta[1];
+    const isoDb = 20.0 * Math.log10((rms1 + 1e-9) / (rms0 + 1e-9));
+
+    const visN = Math.min(numSamples, 1024);
+    return {
+      iq0: new Float32Array(this.f32Iq0.subarray(0, visN * 2)),
+      iq1: new Float32Array(this.f32Iq1.subarray(0, visN * 2)),
+      rms0,
+      rms1,
+      isoDb,
+      rho0,
+      phaseDeg,
+      lagMag,
+      maxLag: L,
+    };
+  }
+}

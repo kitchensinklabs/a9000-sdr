@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(a9000-sdr VERSION 0.1.0 LANGUAGES C CXX)
+project(a9000-sdr VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -60,6 +60,10 @@ add_executable(a9000_scan tools/a9000_scan.c)
 target_compile_options(a9000_scan PRIVATE -Wall -Wextra -Werror -O2)
 target_link_libraries(a9000_scan PRIVATE a9000sdr m)
 
+add_executable(a9000_web tools/a9000_web.c)
+target_compile_options(a9000_web PRIVATE -Wall -Wextra -Werror -O2)
+target_link_libraries(a9000_web PRIVATE a9000sdr Threads::Threads m)
+
 # Offline unit tests
 if(BUILD_TESTS)
     enable_testing()
@@ -67,6 +71,11 @@ if(BUILD_TESTS)
     target_compile_options(test_decode PRIVATE -Wall -Wextra -Werror -O2)
     target_link_libraries(test_decode PRIVATE a9000sdr_static m)
     add_test(NAME test_decode COMMAND test_decode)
+    find_program(NODE_EXECUTABLE node)
+    if(NODE_EXECUTABLE)
+        add_test(NAME test_wasm_dsp
+                 COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wasm_dsp.mjs)
+    endif()
 endif()
 
 # Optional SoapySDR module
@@ -83,7 +92,7 @@ endif()
 include(GNUInstallDirs)
 configure_file(a9000sdr.pc.in ${CMAKE_CURRENT_BINARY_DIR}/a9000sdr.pc @ONLY)
 
-install(TARGETS a9000sdr a9000sdr_static a9000_rx a9000_scan
+install(TARGETS a9000sdr a9000sdr_static a9000_rx a9000_scan a9000_web
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
@@ -93,3 +102,4 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/a9000sdr.pc
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
 )
 install(PROGRAMS tools/a9000_spectrum.py tools/a9000_plot_scan.py DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY gui/web/ DESTINATION ${CMAKE_INSTALL_DATADIR}/a9000-sdr/web)

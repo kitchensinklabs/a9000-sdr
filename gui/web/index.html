@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>a9000-sdr — Tri-Band 2×2 MIMO WebGL2 Spectrum Analyzer</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="bar-row primary-row">
+      <div class="brand">
+        <span class="brand-dot" id="connDot"></span>
+        <span class="brand-name">a9000-sdr</span>
+        <span class="badge" id="hwBadge">CONNECTING</span>
+      </div>
+
+      <label class="ctrl">
+        <span>Mode</span>
+        <select id="modeSel">
+          <option value="live">Live RX</option>
+          <option value="2g">Scan 2.4 GHz</option>
+          <option value="5g">Scan 5 GHz</option>
+          <option value="6g">Scan 6 GHz</option>
+          <option value="all">Scan Tri-Band</option>
+        </select>
+      </label>
+
+      <div class="presets" id="presets">
+        <button class="chip" data-f="2437" data-b="20" data-s="40">2.4G</button>
+        <button class="chip" data-f="5210" data-b="80" data-s="80">5G</button>
+        <button class="chip" data-f="5250" data-b="160" data-s="160">5G-160</button>
+        <button class="chip" data-f="6185" data-b="160" data-s="160">6G-160</button>
+        <button class="chip" data-f="6465" data-b="80" data-s="80">6G-Q</button>
+      </div>
+
+      <label class="ctrl">
+        <span>MHz</span>
+        <input id="freqInput" type="number" min="2402" max="7115" step="1" value="5210" />
+      </label>
+
+      <label class="ctrl">
+        <span>BW</span>
+        <select id="bwSel">
+          <option value="20">20 MHz</option>
+          <option value="40">40 MHz</option>
+          <option value="80" selected>80 MHz</option>
+          <option value="160">160 MHz</option>
+        </select>
+      </label>
+
+      <label class="ctrl">
+        <span>Rate</span>
+        <select id="rateSel">
+          <option value="40">40 MSps</option>
+          <option value="80" selected>80 MSps</option>
+          <option value="160">160 MSps</option>
+          <option value="320">320 MSps</option>
+        </select>
+      </label>
+
+      <label class="ctrl">
+        <span>Fmt</span>
+        <select id="fmtSel">
+          <option value="cs16" selected>CS16</option>
+          <option value="cs8">CS8</option>
+        </select>
+      </label>
+
+      <label class="ctrl">
+        <span>FFT</span>
+        <select id="fftSel">
+          <option value="512">512</option>
+          <option value="1024" selected>1024</option>
+          <option value="2048">2048</option>
+        </select>
+      </label>
+
+      <button id="mimoBtn" class="btn-mimo" title="Toggle phase-coherent 2x2 MIMO (WF0 + WF1)">2×2 MIMO</button>
+
+      <div class="spacer"></div>
+
+      <button id="holdBtn" class="btn active" title="Toggle Peak Hold overlay">Hold</button>
+      <button id="resetHoldBtn" class="btn" title="Clear Peak Hold">Reset</button>
+      <button id="pauseBtn" class="btn" title="Pause / Resume stream">Pause</button>
+      <button id="snapBtn" class="btn" title="Export WebGL2 workspace PNG">PNG</button>
+    </div>
+
+    <div class="bar-row secondary-row">
+      <div class="gain-group" id="gainCh0">
+        <span class="ch-tag ch0">WF0</span>
+        <label class="chk"><input type="checkbox" id="agc0" checked />AGC</label>
+        <label class="mini">LNA <input id="lna0" type="number" min="0" max="5" value="3" /></label>
+        <label class="mini">LPF <input id="lpf0" type="number" min="0" max="8" value="4" /></label>
+        <label class="mini">DIG <input id="dig0" type="number" min="0" max="12" value="6" /></label>
+      </div>
+
+      <div class="gain-group hidden" id="gainCh1">
+        <span class="ch-tag ch1">WF1</span>
+        <label class="chk"><input type="checkbox" id="agc1" checked />AGC</label>
+        <label class="mini">LNA <input id="lna1" type="number" min="0" max="5" value="3" /></label>
+        <label class="mini">LPF <input id="lpf1" type="number" min="0" max="8" value="4" /></label>
+        <label class="mini">DIG <input id="dig1" type="number" min="0" max="12" value="6" /></label>
+      </div>
+
+      <div class="spacer"></div>
+
+      <label class="ctrl">
+        <span>Map</span>
+        <select id="cmapSel">
+          <option value="signal" selected>signal</option>
+          <option value="inferno">inferno</option>
+          <option value="gray">gray</option>
+        </select>
+      </label>
+
+      <label class="ctrl range-ctrl">
+        <span>Floor</span>
+        <input id="dbMin" type="range" min="-130" max="-30" step="5" value="-105" />
+        <span class="val" id="dbMinVal">-105</span>
+      </label>
+
+      <label class="ctrl range-ctrl">
+        <span>Ceil</span>
+        <input id="dbMax" type="range" min="-70" max="10" step="5" value="-15" />
+        <span class="val" id="dbMaxVal">-15</span>
+      </label>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div id="plots" class="plots"></div>
+
+    <aside id="mimoPanel" class="mimo-panel hidden">
+      <div class="panel-title">2×2 MIMO Coherence</div>
+
+      <div class="compass-wrap">
+        <svg id="phaseCompass" viewBox="-64 -64 128 128" class="compass">
+          <circle cx="0" cy="0" r="54" class="ring-outer" />
+          <circle cx="0" cy="0" r="36" class="ring-mid" />
+          <circle cx="0" cy="0" r="18" class="ring-mid" />
+          <line x1="-54" y1="0" x2="54" y2="0" class="cross" />
+          <line x1="0" y1="-54" x2="0" y2="54" class="cross" />
+          <text x="56" y="3" class="deg-lbl">0°</text>
+          <text x="-5" y="-56" class="deg-lbl">+90°</text>
+          <text x="-7" y="62" class="deg-lbl">-90°</text>
+          <line id="phaseNeedle" x1="0" y1="0" x2="0" y2="0" class="needle" />
+          <circle id="phaseDot" cx="0" cy="0" r="3.5" class="needle-dot" />
+        </svg>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric">
+          <span class="m-lbl">|ρ(0)| Coherence</span>
+          <span class="m-val cyan" id="mRho">0.000</span>
+        </div>
+        <div class="metric">
+          <span class="m-lbl">Δφ Phase (lag 0)</span>
+          <span class="m-val pink" id="mPhase">+0.0°</span>
+        </div>
+        <div class="metric">
+          <span class="m-lbl">WF0 RMS</span>
+          <span class="m-val" id="mRms0">-inf dBFS</span>
+        </div>
+        <div class="metric">
+          <span class="m-lbl">WF1 RMS</span>
+          <span class="m-val" id="mRms1">-inf dBFS</span>
+        </div>
+        <div class="metric span2">
+          <span class="m-lbl">WF1 / WF0 Delta</span>
+          <span class="m-val green" id="mIso">+0.0 dB</span>
+        </div>
+      </div>
+
+      <div class="panel-sub">Lag Profile |ρ(τ)| (τ = -6..+6)</div>
+      <div class="lag-bars" id="lagBars"></div>
+
+      <div class="panel-sub">Per-Chain Isolation Test</div>
+      <div class="mimo-actions">
+        <button class="btn small" id="isoCh1Loud">WF0 0 / WF1 Max</button>
+        <button class="btn small" id="isoCh0Loud">WF0 Max / WF1 0</button>
+        <button class="btn small" id="isoBothAgc">Restore Both AGC</button>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="statusbar">
+    <span id="stRadio">Waiting for stream…</span>
+    <span class="sep">·</span>
+    <span id="stUsb">0 bursts/s · 0.00 MB/s · drop 0</span>
+    <span class="sep">·</span>
+    <span id="stDsp">WASM-SIMD 0.0 µs</span>
+    <span class="sep">·</span>
+    <span id="stGl">WebGL2 idle</span>
+    <span class="spacer"></span>
+    <span class="dim">WebGL2 powered by whitehatgl · 100% volatile RAM/MMIO</span>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
