@@ -1,0 +1,88 @@
+# Netgear Nighthawk A9000 (MT7925U) SDR Architecture
+
+This document records the silicon-verified architecture of `liba9000sdr` on the **MediaTek MT7925U** (Connac 3 Wi-Fi 7 USB 3.0) inside the Netgear Nighthawk A9000 (`0846:9072`).
+
+## 1. System Overview
+
+Unlike PCIe Connac 3 adapters that stream via WFDMA0 host rings, the USB 3.0 MT7925U routes bulk packets directly through **PSE (`0x820c8000`) → UDMA (`0x74000000`) → USB Bulk IN (`EP 0x84`)**.
+
+Rather than replacing the entire MediaTek radio calibration stack, `liba9000sdr` runs the official MT7925 WM firmware (retaining full 2.4 / 5 / 6 GHz PLL, VCO, DCOC, I/Q calibration, and tri-band filter selection) and loads a compact **1.2 KiB RV32IMC resident hook** into unused WM ILM (`0x0090b000`):
+
+```
+Host (libusb)
+  ├── EP0 Vendor R/W (0x63 / 0x66) ──► MMIO / ILM hook upload / mailbox control
+  ├── EP 0x08 Bulk OUT             ──► UNI_CMD (radio enable, sniffer tune, PHY reg R/W, UNI_CMD 0x8a)
+  └── EP 0x84 Bulk IN (32 URBs)    ◄── UDMA ◄── PSE HIF Q2 (16,432 B raw14 or 8,240 B cs8 bursts)
+```
+
+## 2. WM CPU Core & AndesCore N45 PMA Acceleration
+
+Inspection of RISC-V machine CSRs on live silicon identified the MT7925 WM MCU core as an **AndesCore N45/D45**:
+- `mvendorid = 0x31e` (Andes Technology), `marchid = 0x80000045` (N45/D45), `RV32IMAFCX`
+- 16 KiB 4-way set-associative L1D cache (32-byte cache lines)
+- 16 hardware Physical Memory Attribute (PMA) entries (`pmacfg0..3` @ `0xbc0..0xbc3`, `pmaaddr0..15` @ `0xbd0..0xbdf`)
+
+By default, Stock FW maps both ICAP SYSRAM (`0x00418000..0x0041bfff`) and PSE SRAM (`0xb0000000`) as non-cacheable (`Mem_NC_NB`), limiting word-by-word AXI copies to ~28 MB/s read / ~19 MB/s write.
+
+During each streaming session, `firmware/stream_hook.S` temporarily:
+1. Saves `mstatus`, `mcache_ctl` (`0x7ca`), `pmacfg0/2/3`, `pmaaddr0`, and `pmaaddr14`.
+2. Relocates Stock FW's catch-all `pma[0]` to `pma[14]`.
+3. Maps `pma[0]` to ICAP SYSRAM (`0x00418000..0x0041bfff`, NAPOT `0x001067ff`) as **`Mem_WB_WA` (`0x2f`)**.
+4. Maps `pma[11]` (`0x80000000..0xbfffffff`, covering PSE `0xb0000000`) as **`Mem_WB_WA` (`0x2f`)**, and clears `DC_WAROUND` (`mcache_ctl = 0x3`).
+5. Executes Andes `L1D_WBINVAL_ALL` (`csrwi 0x7cc, 6`) before reading fresh ICAP SYSRAM and after writing each PSE packet so hardware DMA sees coherent data.
+6. Restores all saved CSRs and PMA entries before returning `0` cleanly to Stock FW.
+
+**Measured speedup on live silicon:**
+- SYSRAM 16 KiB read: `570 µs → 83 µs` (**197.4 MB/s**, 6.87× faster)
+- PSE 16 KiB write: `844 µs → 352 µs` (**46.5 MB/s**, 2.40× faster)
+- Sustained USB 3.0 `PSE → EP 0x84` ceiling: **384.2 MB/s** MCU-to-UDMA (**318.3 MB/s** host wall-clock, 0 drops across 20,000 × 16 KiB frames)
+
+## 3. Direct PSE Enqueue (`0x820c8000`)
+
+The hook allocates and enqueues frames directly through hardware PSE control registers (zero Boot ROM or `gp` dependencies):
+- **Alloc:** Write `0x80000000 | ((len + 127) >> 7)` to `0x820c8350`; poll `0x820c8350[31] == 0`; read FID from `0x820c8354[12:0]` (`0x1fff` = pool full, retry).
+- **Buffer address:** `0xb0000000 | (fid << 15)` (32 KiB stride per FID).
+- **Frame header (48 B):**
+  - Bytes `0..3`: RXD0 = `(7 << 27) | frame_len` (`16432` for `raw14`, `8240` for `cs8`)
+  - Byte `36`: `0xf5` (driver packet marker)
+  - Bytes `40..43`: monotonic 32-bit `burst_seq`
+  - Bytes `44..47`: `(wr_ptr << 16) | is_cs8`
+- **Enqueue to USB HIF (`PID=0, QID=2`):** Write `0x1fff0000 | fid` to `0x820c8324`, then `0x82010000` to `0x820c8320`; poll `0x820c8320[31] == 0`.
+
+## 4. Mode-1 ICAP Capture & SYSRAM De-Interleaving
+
+### ICAP Control & Rate Registers
+| Register | Value | Purpose |
+|---|---|---|
+| `0x820e3000` | `|= 0x100` | MAC ICAP clock enable |
+| `0x81023f08` | `&= ~0x0ff0` | ICAP SYSRAM clock/mux enable |
+| `0x83080004` / `0x83080008` | `|= 0x02003840` | PHY Band-0 ICAP tap enable |
+| `0x830ad440` | `0x00000013` | PHY ICAP capture node (DFE ADC I/Q) |
+| `0x830ad448` | `0x008c0400` / `0x00880400` / `0x00840400` / `0x00800400` | Sample rate divider: **40 / 80 / 160 / 320 MSps** (`bits[19:18] = 3, 2, 1, 0`) |
+| `0x830ad468` | `0x00000100` | PHY ICAP enable |
+| `0x820230b0` | `0x00000000` → `0x00000001` | Mode-1 ring trigger / stop |
+| `0x820230b4` | read-only | Ring write pointer (`wr_ptr`) |
+
+### 16 KiB SYSRAM Bank-Interleaved Layout
+Mode-1 captures 4,096 complex 14-bit samples (`16,384` bytes) into `0x00418000..0x0041bfff` as 1,024 × 128-bit records. For record index `k ∈ [0..1023]` (`off = k << 2`):
+```c
+uint32_t base = (off >> 11) * 2048u + (((off << 1) & 0xff8u) >> 2);
+// 4 chronological 32-bit words live at word offsets:
+//   base + 0, base + 1, base + 1024, base + 1025
+```
+Each 32-bit little-endian word packs `(I[13:0] << 16) | Q[13:0]` in two's complement (top 2 bits of each 16-bit halfword are always `0`). The oldest sample begins at `start = ((wr_ptr >> 2) << 2) & 4095`.
+
+## 5. RF Channel Tuning (`UNI_CMD 0x24`) & Manual RX Gain
+
+### Tuning
+`a9000_set_frequency()` enables sniffer mode (`UNI_SNIFFER_ENABLE`) and sends `UNI_SNIFFER_CONFIG`:
+- `ch_band`: `1` = 2.4 GHz, `2` = 5 GHz, `3` = 6 GHz
+- `bw_code`: `0` = 20 MHz (`sco=0`) or 40 MHz (`sco=1`), `1` = 80 MHz, `2` = 160 MHz (hardware maximum on A9000 BE6500)
+
+### Manual RX Gain
+Snapshotted after tuning so disabling manual gain restores the exact calibrated AGC baseline:
+- `0x830000c4`: force bits `[2:0] = 7`, `LNA (0..5)` in bits `[10:8]`, `[18:16]`, `[26:24]`, `LPF (0..8)` in bits `[15:12]`, `[23:20]`, `[31:28]`
+- `0x83000108`: `DIG (0..12)` in bits `[29:24]` and `[21:16]`
+- `0x83000150`: force bit `31 = 1`, `LNA` in bits `[22:20]`
+
+Verified live monotonic range: **+29.9 dB** (`LNA=0,LPF=0,DIG=0` to `LNA=5,LPF=8,DIG=12`), with exact `0.03 dB` AGC baseline restoration.

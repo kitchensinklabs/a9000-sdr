@@ -1,0 +1,2 @@
+# Netgear Nighthawk A9000 (MediaTek MT7925U Connac 3 Wi-Fi 7 USB 3.0)
+SUBSYSTEM=="usb", ATTR{idVendor}=="0846", ATTR{idProduct}=="9072", MODE="0666", GROUP="plugdev", TAG+="uaccess"
