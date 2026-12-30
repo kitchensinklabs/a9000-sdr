@@ -10,6 +10,8 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -20,7 +22,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config \
             libusb-1.0-0-dev libsoapysdr-dev soapysdr-tools \
-            python3 python3-numpy nodejs
+            python3 python3-numpy python3-matplotlib python3-yaml nodejs
 
       - name: Configure CMake
         run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
@@ -34,7 +36,7 @@ jobs:
       - name: Verify SoapySDR plugin loads cleanly
         run: SOAPY_SDR_PLUGIN_PATH=$PWD/build/soapy SoapySDRUtil --check=a9000
 
-      - name: Verify staged install and pkg-config
+      - name: Verify staged install, pkg-config, JS, Python & GRC examples
         run: |
           DESTDIR=$PWD/stage cmake --install build --prefix /usr/local
           PKG_CONFIG_PATH=$PWD/stage/usr/local/lib/pkgconfig pkg-config --cflags --libs a9000sdr
@@ -42,4 +44,7 @@ jobs:
           test -f $PWD/stage/usr/local/bin/a9000_scan
           test -f $PWD/stage/usr/local/bin/a9000_web
           test -f $PWD/stage/usr/local/share/a9000-sdr/web/index.html
-          python3 -m py_compile tools/a9000_spectrum.py tools/a9000_plot_scan.py
+          node --check gui/web/app.js
+          node --check gui/web/dsp.js
+          python3 -m py_compile tools/a9000_spectrum.py tools/a9000_plot_scan.py examples/soapy_mimo_beamform.py
+          python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ['examples/gnuradio_a9000_siso.grc', 'examples/gnuradio_a9000_mimo_null.grc']]"
