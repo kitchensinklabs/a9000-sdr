@@ -151,6 +151,12 @@ try {
   const st2g80 = await nextMatch(statusQueue, (m) => Math.round(m.freq_mhz) === 2442 && Math.round(m.bw_mhz) === 80);
   assert.equal(Math.round(st2g80.bw_mhz), 80);
 
+  // Tune 2400 MHz @ 80 MHz and verify clean snap to Ch 1 (2412 MHz, no uint32 underflow)
+  statusQueue.length = 0;
+  ws.send(JSON.stringify({ cmd: 'tune', freq_mhz: 2400, bw_mhz: 80, rate_msps: 80 }));
+  const st2gLo = await nextMatch(statusQueue, (m) => Math.round(m.freq_mhz) === 2412 && Math.round(m.bw_mhz) === 80);
+  assert.equal(Math.round(st2gLo.freq_mhz), 2412);
+
   // Switch to 2x2 MIMO and test live coherence + per-chain gain isolation via WASM-SIMD128
   binQueue.length = 0;
   ws.send(JSON.stringify({ cmd: 'mode', mimo: true }));

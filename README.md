@@ -65,7 +65,7 @@ Measured live on a stock Netgear Nighthawk A9000 (`0846:9072`):
 | **6 GHz** | 6185 MHz (Ch 33/47) | 160 MHz | 160 MSps | SISO | 1.002 | **±0.9 dB** flatness across 160 MHz | 0 |
 | **6 GHz** | 6185 MHz (Ch 33/47) | 160 MHz | 320 MSps | SISO | 1.000 | **29.5 dB** symmetric stopband rejection | 0 |
 
-*Note on 2.4 GHz 80 MHz Full-ISM:* Native `bw_code=1` (`2442 MHz`, `2402–2482 MHz`) is the true 2.4 GHz analog LPF hardware ceiling (verified by forcing `0x83081000=0x83100000` at 320 MSps). Because Stock FW AGC can saturate when many Wi-Fi/BLE transmitters are simultaneously in-band across all 80 MHz, manual gain (e.g. `LNA=2, LPF=3, DIG=4`) is recommended for zero clipping.
+*Note on 2.4 GHz 80 MHz Full-ISM:* Native `bw_code=1` works across **all `Ch 1..14` (`2412–2484 MHz` center; `2372–2524 MHz` passband edges)**, with `Ch 7 = 2442 MHz` covering `2402–2482 MHz` in one shot. 80 MHz is the true 2.4 GHz analog LPF hardware ceiling (verified by forcing `0x83081000=0x83100000` at 320 MSps). Because Stock FW AGC can saturate when many Wi-Fi/BLE transmitters are simultaneously in-band across all 80 MHz, manual gain (e.g. `LNA=2, LPF=3, DIG=4`) is recommended for zero clipping.
 
 </details>
 

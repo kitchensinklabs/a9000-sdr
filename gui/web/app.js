@@ -516,6 +516,12 @@ function sendTune() {
   });
 }
 ui.freqInput.addEventListener('change', sendTune);
+ui.freqInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    sendTune();
+    ui.freqInput.blur();
+  }
+});
 ui.bwSel.addEventListener('change', sendTune);
 ui.rateSel.addEventListener('change', sendTune);
 

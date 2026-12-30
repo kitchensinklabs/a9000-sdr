@@ -90,7 +90,7 @@ Each 32-bit little-endian word packs `(I[13:0] << 16) | Q[13:0]` in two's comple
 |---|---|---|
 | `bw_code=0, sco=0` (20 MHz) | `0x80000000` | Calibrated 20 MHz passband |
 | `bw_code=0, sco=1` (40 MHz) | `0x81000000` | Calibrated 40 MHz passband (`±40 MHz` `sinc` notch if sampled at 160 MSps) |
-| **`bw_code=1, sco=0` (80 MHz)** | **`0x82100000`** | **Flat 80 MHz passband (`2402–2482 MHz`), zero notch/mirroring, SISO + 2×2 MIMO** |
+| **`bw_code=1, sco=0` (80 MHz)** | **`0x82100000`** | **Flat 80 MHz passband across all `Ch 1..14` (`2412–2484 MHz` center; `2372–2524 MHz` passband edges, `Ch 7 = 2442 MHz` covers `2402–2482 MHz` full ISM+BLE), zero notch/mirroring, SISO + 2×2 MIMO** |
 | `bw_code=2, sco=0` (160 MHz) | `0x82100000` (FW clamp) | Stock FW clamps 2.4 GHz to 80 MHz; forcing `0x83081000 = 0x83100000` @ 320 MSps removes the digital `±80 MHz` repeat image, but the 2.4 GHz RFIC analog LPF still rolls off outside `±40 MHz` |
 
   Probing the pre-filter capture node `0x830ad440 = 0x11` freezes/repeats the SYSRAM capture buffer, confirming `0x830ad440 = 0x13` is the sole live ADC/DFE capture tap and **80 MHz** is the true 2.4 GHz hardware passband ceiling.

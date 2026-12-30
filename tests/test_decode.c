@@ -50,11 +50,26 @@ static void test_freq_to_chan(void) {
     CHECK(band == 1 && ctrl == 7 && cent == 7 && bwc == 1 && sco == 0);
     CHECK(actual == 2442000000ull);
 
-    /* 2.4 GHz >80 MHz safely clamps to 80 MHz (Ch 5..9 bounds) */
+    /* 2.4 GHz >80 MHz safely clamps to 80 MHz across full Ch 1..14 range */
     CHECK(a9000_freq_to_chan(2412000000ull, 160000000u,
                              &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
-    CHECK(band == 1 && ctrl == 5 && cent == 5 && bwc == 1 && sco == 0);
-    CHECK(actual == 2432000000ull);
+    CHECK(band == 1 && ctrl == 1 && cent == 1 && bwc == 1 && sco == 0);
+    CHECK(actual == 2412000000ull);
+
+    /* 2.4 GHz lower/upper edge regression: 2400 MHz must snap to Ch 1 (no uint32 underflow!),
+     * and Ch 14 (2484 MHz) works natively at 80 MHz */
+    CHECK(a9000_freq_to_chan(2400000000ull, 80000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 1 && ctrl == 1 && cent == 1 && bwc == 1 && sco == 0);
+    CHECK(actual == 2412000000ull);
+    CHECK(a9000_freq_to_chan(2400000000ull, 20000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 1 && ctrl == 1 && cent == 1 && bwc == 0 && sco == 0);
+    CHECK(actual == 2412000000ull);
+    CHECK(a9000_freq_to_chan(2484000000ull, 80000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 1 && ctrl == 14 && cent == 14 && bwc == 1 && sco == 0);
+    CHECK(actual == 2484000000ull);
 
     /* 5 GHz 20 MHz & 40 MHz */
     CHECK(a9000_freq_to_chan(5180000000ull, 20000000u,
@@ -88,11 +103,17 @@ static void test_freq_to_chan(void) {
     CHECK(band == 3 && ctrl == 33 && cent == 47 && bwc == 2 && sco == 0);
     CHECK(actual == 6185000000ull);
 
-    /* 6 GHz 20 MHz & 40 MHz */
+    /* 6 GHz 20 MHz & 40 MHz (plus 5925 MHz lower-edge regression: no uint32 underflow!) */
     CHECK(a9000_freq_to_chan(5955000000ull, 20000000u,
                              &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
     CHECK(band == 3 && ctrl == 1 && cent == 1 && bwc == 0 && sco == 0 && actual == 5955000000ull);
     CHECK(a9000_freq_to_chan(5965000000ull, 40000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 3 && ctrl == 1 && cent == 3 && bwc == 0 && sco == 1 && actual == 5965000000ull);
+    CHECK(a9000_freq_to_chan(5925000000ull, 20000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 3 && ctrl == 1 && cent == 1 && bwc == 0 && sco == 0 && actual == 5955000000ull);
+    CHECK(a9000_freq_to_chan(5925000000ull, 40000000u,
                              &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
     CHECK(band == 3 && ctrl == 1 && cent == 3 && bwc == 0 && sco == 1 && actual == 5965000000ull);
 

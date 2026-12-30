@@ -27,14 +27,14 @@ int a9000_freq_to_chan(uint64_t freq_hz, uint32_t bw_hz,
     if (mhz >= 2400u && mhz <= 2500u) {
         ch_band = 1u;
         if (bw_mhz > 80u) bw_mhz = 80u;
-        int ch = (mhz >= 2480u) ? 14 : (int)((mhz - 2407u + 2u) / 5u);
+        /* Signed arithmetic prevents uint32 underflow for 2400..2404 MHz */
+        int ch = (mhz >= 2480u) ? 14 : (((int)mhz - 2407 + 2) / 5);
         if (ch < 1) ch = 1;
         if (ch > 14) ch = 14;
         if (bw_mhz == 80u) {
             /* Native MT7925U 80 MHz 2.4 GHz mode (bw_code=1, 0x83081000=0x82100000):
-             * covers the entire 2402-2482 MHz ISM + BLE band in one shot (Ch 7 = 2442 MHz). */
-            if (ch < 5) ch = 5;
-            if (ch > 9) ch = 9;
+             * silicon-verified across Ch 1..14 (2412..2484 MHz; Ch 7 = 2442 MHz covers
+             * 2402-2482 MHz ISM+BLE, Ch 1 = 2412 MHz reaches down to 2372 MHz). */
             ctrl_ch = (uint8_t)ch;
             cent_ch = (uint8_t)ch;
             sco = 0u;
@@ -134,7 +134,7 @@ int a9000_freq_to_chan(uint64_t freq_hz, uint32_t bw_hz,
             bw_code = 1u;
             actual_mhz = 5950u + 5u * cent_ch;
         } else if (bw_mhz == 40u) {
-            int ch = (int)((mhz - 5950u + 2u) / 5u);
+            int ch = ((int)mhz - 5950 + 2) / 5;
             if (ch < 3) ch = 3;
             if (ch > 227) ch = 227;
             /* Snap to odd primary + 2 */
@@ -145,7 +145,7 @@ int a9000_freq_to_chan(uint64_t freq_hz, uint32_t bw_hz,
             bw_code = 0u;
             actual_mhz = 5950u + 5u * cent_ch;
         } else {
-            int ch = (int)((mhz - 5950u + 2u) / 5u);
+            int ch = ((int)mhz - 5950 + 2) / 5;
             if (ch < 1) ch = 1;
             if (ch > 233) ch = 233;
             /* Snap to 6 GHz 20 MHz channel (1, 5, 9, ..., 233) */
