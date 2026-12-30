@@ -36,7 +36,7 @@
 
       <label class="ctrl">
         <span>MHz</span>
-        <input id="freqInput" type="number" min="2400" max="7125" step="5" value="5210" />
+        <input id="freqInput" type="number" min="2380" max="7175" step="0.5" value="5210" />
       </label>
 
       <label class="ctrl">
@@ -81,8 +81,10 @@
       <div class="spacer"></div>
 
       <button id="holdBtn" class="btn active" title="Toggle Peak Hold overlay">Hold</button>
-      <button id="resetHoldBtn" class="btn" title="Clear Peak Hold">Reset</button>
+      <button id="dcBtn" class="btn" title="Toggle SIMD128 DC offset notch">DC</button>
+      <button id="resetHoldBtn" class="btn" title="Clear Peak Hold &amp; phase average">Reset</button>
       <button id="pauseBtn" class="btn" title="Pause / Resume stream">Pause</button>
+      <button id="recBtn" class="btn" title="Record live I/Q bursts to SigMF (.sigmf-data + .sigmf-meta)">Rec</button>
       <button id="snapBtn" class="btn" title="Export WebGL2 workspace PNG">PNG</button>
     </div>
 
@@ -129,7 +131,11 @@
   </header>
 
   <main class="stage">
-    <div id="plots" class="plots"></div>
+    <div id="plotsWrap" class="plots-wrap">
+      <div id="plots" class="plots"></div>
+      <div id="cursorHud" class="cursor-hud hidden"></div>
+      <div id="occStrip" class="occ-strip hidden"></div>
+    </div>
 
     <aside id="mimoPanel" class="mimo-panel hidden">
       <div class="panel-title">2×2 MIMO Coherence</div>
@@ -144,6 +150,7 @@
           <text x="56" y="3" class="deg-lbl">0°</text>
           <text x="-5" y="-56" class="deg-lbl">+90°</text>
           <text x="-7" y="62" class="deg-lbl">-90°</text>
+          <line id="steerNeedle" x1="0" y1="0" x2="52" y2="0" class="steer-needle hidden" />
           <line id="phaseNeedle" x1="0" y1="0" x2="0" y2="0" class="needle" />
           <circle id="phaseDot" cx="0" cy="0" r="3.5" class="needle-dot" />
         </svg>
@@ -174,6 +181,28 @@
 
       <div class="panel-sub">Lag Profile |ρ(τ)| (τ = -6..+6)</div>
       <div class="lag-bars" id="lagBars"></div>
+
+      <div class="panel-sub">Phased-Array Beamformer &amp; Spatial Phase</div>
+      <button class="btn small" id="beamToggleBtn" title="Switch to Steered Beam + Cross-Spectrum Phase view">Beamform / Null View</button>
+      <div class="steer-box">
+        <label class="steer-row">
+          <span>Δθ</span>
+          <input id="steerDeg" type="range" min="-180" max="180" step="1" value="0" />
+          <span class="val" id="steerDegVal">+0°</span>
+        </label>
+        <label class="steer-row">
+          <span>|w|</span>
+          <input id="steerAmp" type="range" min="0" max="2" step="0.02" value="1" />
+          <span class="val" id="steerAmpVal">1.00</span>
+        </label>
+        <div class="btn-grid2">
+          <button class="btn small" id="autoPeakBtn" title="Steer constructive sum onto dominant signal">Auto-Peak</button>
+          <button class="btn small" id="autoNullBtn" title="Place spatial null on dominant signal">Auto-Null</button>
+          <button class="btn small" id="calPhaseBtn" title="Zero current Δφ as boresight reference">Cal 0°</button>
+          <button class="btn small" id="resetCalBtn" title="Clear boresight phase calibration">Reset Cal</button>
+        </div>
+        <div class="cal-note" id="calNote">Boresight cal: 0.0°</div>
+      </div>
 
       <div class="panel-sub">Per-Chain Isolation Test</div>
       <div class="mimo-actions">

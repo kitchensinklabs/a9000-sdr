@@ -29,6 +29,11 @@ namespace {
 
 constexpr size_t kMaxQueuedBursts = 64;
 
+struct QueuedBurst {
+    std::vector<uint8_t> data;
+    long long time_ns = 0;
+};
+
 struct A9000Stream {
     a9000_format_t fmt = A9000_FMT_CS16;
     size_t elem_size = 4;
@@ -36,11 +41,13 @@ struct A9000Stream {
     bool mimo = false;            /* true whenever HW runs in 2x2 MIMO mode */
     size_t hw_channels = 1;       /* 1 = SISO, 2 = 2x2 MIMO planar [ch0][ch1] */
     size_t burst_samples = A9000_BURST_SAMPLES;
+    std::atomic<bool> dc_remove{false};
 
     std::mutex mtx;
     std::condition_variable cv;
-    std::deque<std::vector<uint8_t>> queue;
+    std::deque<QueuedBurst> queue;
     std::vector<uint8_t> cur_burst;
+    long long cur_time_ns = 0;
     size_t cur_burst_samples = 0;
     size_t cur_offset_elems = 0;
     bool overflowed = false;
@@ -50,6 +57,43 @@ struct A9000Stream {
     std::atomic<bool> active{false};
     std::thread worker;
 };
+
+void remove_dc_planar(uint8_t *buf, size_t n_samples, size_t nch, a9000_format_t fmt) {
+    if (n_samples == 0) return;
+    for (size_t ch = 0; ch < nch; ++ch) {
+        if (fmt == A9000_FMT_CF32) {
+            float *p = reinterpret_cast<float *>(buf) + ch * n_samples * 2;
+            double si = 0.0, sq = 0.0;
+            for (size_t k = 0; k < n_samples; ++k) { si += p[2 * k]; sq += p[2 * k + 1]; }
+            float mi = static_cast<float>(si / n_samples), mq = static_cast<float>(sq / n_samples);
+            for (size_t k = 0; k < n_samples; ++k) { p[2 * k] -= mi; p[2 * k + 1] -= mq; }
+        } else if (fmt == A9000_FMT_CS8) {
+            int8_t *p = reinterpret_cast<int8_t *>(buf) + ch * n_samples * 2;
+            int64_t si = 0, sq = 0;
+            for (size_t k = 0; k < n_samples; ++k) { si += p[2 * k]; sq += p[2 * k + 1]; }
+            int mi = static_cast<int>(si / static_cast<int64_t>(n_samples));
+            int mq = static_cast<int>(sq / static_cast<int64_t>(n_samples));
+            for (size_t k = 0; k < n_samples; ++k) {
+                int vi = static_cast<int>(p[2 * k]) - mi;
+                int vq = static_cast<int>(p[2 * k + 1]) - mq;
+                p[2 * k]     = static_cast<int8_t>(std::clamp(vi, -128, 127));
+                p[2 * k + 1] = static_cast<int8_t>(std::clamp(vq, -128, 127));
+            }
+        } else {
+            int16_t *p = reinterpret_cast<int16_t *>(buf) + ch * n_samples * 2;
+            int64_t si = 0, sq = 0;
+            for (size_t k = 0; k < n_samples; ++k) { si += p[2 * k]; sq += p[2 * k + 1]; }
+            int mi = static_cast<int>(si / static_cast<int64_t>(n_samples));
+            int mq = static_cast<int>(sq / static_cast<int64_t>(n_samples));
+            for (size_t k = 0; k < n_samples; ++k) {
+                int vi = static_cast<int>(p[2 * k]) - mi;
+                int vq = static_cast<int>(p[2 * k + 1]) - mq;
+                p[2 * k]     = static_cast<int16_t>(std::clamp(vi, -32768, 32767));
+                p[2 * k + 1] = static_cast<int16_t>(std::clamp(vq, -32768, 32767));
+            }
+        }
+    }
+}
 
 size_t format_elem_size(a9000_format_t fmt) {
     switch (fmt) {
@@ -123,6 +167,19 @@ public:
         return false;
     }
 
+    /* ---- Monotonic Burst Timestamps ---- */
+
+    bool hasHardwareTime(const std::string &what) const override {
+        return what.empty();
+    }
+
+    long long getHardwareTime(const std::string &what) const override {
+        (void)what;
+        return static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+
     /* ---- Stream API ---- */
 
     std::vector<std::string> getStreamFormats(const int direction, const size_t channel) const override {
@@ -177,6 +234,7 @@ public:
         st->mimo = need_mimo;
         st->hw_channels = need_mimo ? 2u : 1u;
         st->burst_samples = need_mimo ? A9000_MIMO_BURST_SAMPLES : A9000_BURST_SAMPLES;
+        st->dc_remove.store(dc_offset_mode_);
         stream_ = st;
         return reinterpret_cast<SoapySDR::Stream *>(st);
     }
@@ -236,15 +294,21 @@ public:
                 auto *s = static_cast<A9000Stream *>(ud);
                 const size_t nch = (meta && meta->num_channels >= 1u) ? meta->num_channels : s->hw_channels;
                 const size_t nbytes = n_samples * s->elem_size * nch;
-                std::vector<uint8_t> buf(nbytes);
-                std::memcpy(buf.data(), samples, nbytes);
+                QueuedBurst qb;
+                qb.data.resize(nbytes);
+                std::memcpy(qb.data.data(), samples, nbytes);
+                if (s->dc_remove.load(std::memory_order_relaxed)) {
+                    remove_dc_planar(qb.data.data(), n_samples, nch, s->fmt);
+                }
+                qb.time_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch()).count();
                 {
                     std::lock_guard<std::mutex> lk(s->mtx);
                     if (s->queue.size() >= kMaxQueuedBursts) {
                         s->queue.pop_front();
                         s->overflowed = true;
                     }
-                    s->queue.push_back(std::move(buf));
+                    s->queue.push_back(std::move(qb));
                 }
                 s->cv.notify_one();
                 return s->active.load() ? 0 : 1;
@@ -301,10 +365,16 @@ public:
                 }
                 return SOAPY_SDR_TIMEOUT;
             }
-            st->cur_burst = std::move(st->queue.front());
+            st->cur_burst = std::move(st->queue.front().data);
+            st->cur_time_ns = st->queue.front().time_ns;
             st->queue.pop_front();
             st->cur_burst_samples = st->cur_burst.size() / (st->elem_size * st->hw_channels);
             st->cur_offset_elems = 0;
+        }
+
+        if (st->cur_offset_elems == 0 && st->cur_time_ns > 0) {
+            timeNs = st->cur_time_ns;
+            flags |= SOAPY_SDR_HAS_TIME;
         }
 
         if (st->overflowed) {
@@ -433,9 +503,8 @@ public:
         if (direction != SOAPY_SDR_RX) return {};
         validate_rx_channel(channel);
         return {
-            SoapySDR::Range(2412e6, 2484e6),
-            SoapySDR::Range(5180e6, 5885e6),
-            SoapySDR::Range(5955e6, 7115e6),
+            SoapySDR::Range(2380e6, 2516e6),
+            SoapySDR::Range(5120e6, 7175e6),
         };
     }
 
@@ -478,15 +547,48 @@ public:
         return getFrequency(direction, channel);
     }
 
+    /* ---- Software DC Offset Removal ---- */
+
+    bool hasDCOffsetMode(const int direction, const size_t channel) const override {
+        if (direction != SOAPY_SDR_RX) return false;
+        validate_rx_channel(channel);
+        return true;
+    }
+
+    void setDCOffsetMode(const int direction, const size_t channel, const bool automatic) override {
+        if (direction != SOAPY_SDR_RX) return;
+        validate_rx_channel(channel);
+        dc_offset_mode_ = automatic;
+        if (stream_) stream_->dc_remove.store(automatic, std::memory_order_relaxed);
+    }
+
+    bool getDCOffsetMode(const int direction, const size_t channel) const override {
+        if (direction != SOAPY_SDR_RX) return false;
+        validate_rx_channel(channel);
+        return dc_offset_mode_;
+    }
+
     std::vector<double> listBandwidths(const int direction, const size_t channel) const override {
         if (direction != SOAPY_SDR_RX) return {};
         validate_rx_channel(channel);
+        uint64_t f = a9000_get_frequency(dev_);
+        if (f >= 2380000000ull && f <= 2516000000ull) {
+            return {20e6, 40e6, 80e6};
+        }
         return {20e6, 40e6, 80e6, 160e6};
     }
 
     SoapySDR::RangeList getBandwidthRange(const int direction, const size_t channel) const override {
         if (direction != SOAPY_SDR_RX) return {};
         validate_rx_channel(channel);
+        uint64_t f = a9000_get_frequency(dev_);
+        if (f >= 2380000000ull && f <= 2516000000ull) {
+            return {
+                SoapySDR::Range(20e6, 20e6),
+                SoapySDR::Range(40e6, 40e6),
+                SoapySDR::Range(80e6, 80e6),
+            };
+        }
         return {
             SoapySDR::Range(20e6, 20e6),
             SoapySDR::Range(40e6, 40e6),
@@ -566,6 +668,7 @@ public:
 private:
     a9000_dev_t *dev_;
     A9000Stream *stream_ = nullptr;
+    bool dc_offset_mode_ = false;
     mutable std::mutex ctrl_mtx_;
 };
 

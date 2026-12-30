@@ -200,11 +200,71 @@ select:focus, input[type="number"]:focus {
   width: 100%;
 }
 
+.plots-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
 .plots {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   position: relative;
+}
+.cursor-hud {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  z-index: 20;
+  pointer-events: none;
+  background: rgba(11, 14, 20, 0.88);
+  border: 1px solid rgba(76, 201, 240, 0.35);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font: 11px var(--mono);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.occ-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  background: #0e131d;
+  border-top: 1px solid var(--border);
+  font: 10px var(--mono);
+  color: var(--muted);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.occ-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.occ-bar {
+  width: 36px;
+  height: 7px;
+  background: #1a2232;
+  border-radius: 2px;
+  overflow: hidden;
+  display: inline-block;
+}
+.occ-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--cyan), var(--amber), var(--pink));
+  width: 0%;
+}
+.btn.rec-active {
+  background: rgba(247, 37, 133, 0.28);
+  border-color: var(--pink);
+  color: #fff;
+  box-shadow: 0 0 8px rgba(247, 37, 133, 0.35);
 }
 
 /* Base grid rules so Canvas2D fallback matches whitehatgl layout identically */
@@ -255,8 +315,48 @@ select:focus, input[type="number"]:focus {
 .compass .ring-mid   { fill: none; stroke: rgba(159, 176, 192, 0.12); stroke-width: 1; stroke-dasharray: 2 2; }
 .compass .cross      { stroke: rgba(159, 176, 192, 0.18); stroke-width: 1; }
 .compass .deg-lbl    { fill: var(--muted); font-size: 7px; font-family: var(--mono); }
+.compass .steer-needle { stroke: var(--green); stroke-width: 1.8; stroke-dasharray: 3 2; stroke-linecap: round; }
 .compass .needle     { stroke: var(--cyan); stroke-width: 2.2; stroke-linecap: round; }
 .compass .needle-dot { fill: var(--pink); }
+
+.steer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 7px;
+  background: #0b0e14;
+  border: 1px solid rgba(159, 176, 192, 0.12);
+  border-radius: 4px;
+}
+.steer-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.steer-row input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--green);
+}
+.steer-row .val {
+  min-width: 38px;
+  text-align: right;
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.btn-grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.cal-note {
+  font-size: 10px;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 
 .metrics-grid {
   display: grid;

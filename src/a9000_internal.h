@@ -123,6 +123,8 @@ struct a9000_dev {
     uint32_t orig_8a_fn;
 
     uint64_t        freq_hz;
+    uint64_t        hw_freq_hz;
+    int64_t         nco_offset_hz;
     uint32_t        bw_hz;
     uint32_t        sample_rate_hz;
     a9000_rx_mode_t rx_mode;

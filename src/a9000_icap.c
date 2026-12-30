@@ -2,6 +2,7 @@
  * Copyright (c) 2026 Kitchen Sink Labs
  */
 #include "a9000_internal.h"
+#include <math.h>
 
 static int rate_to_tap448(uint32_t rate_hz, uint32_t *val_out) {
     switch (rate_hz) {
@@ -296,6 +297,73 @@ void a9000_decode_burst_cs8_mimo(const uint8_t raw8k[8192], uint16_t wr_ptr,
             d0[n * 2u + 1u] = (int16_t)((int16_t)q0 << sh);
             d1[n * 2u + 0u] = (int16_t)((int16_t)i1 << sh);
             d1[n * 2u + 1u] = (int16_t)((int16_t)q1 << sh);
+        }
+    }
+}
+
+void a9000_nco_mix(void *buf, size_t num_samples, a9000_format_t fmt,
+                   double offset_hz, double sample_rate_hz) {
+    if (!buf || num_samples == 0 || sample_rate_hz <= 0.0 || offset_hz == 0.0) return;
+
+    const double dphi = -2.0 * 3.14159265358979323846 * offset_hz / sample_rate_hz;
+    const double wr = cos(dphi);
+    const double wi = sin(dphi);
+    double cr = 1.0, ci = 0.0;
+
+    if (fmt == A9000_FMT_CF32) {
+        float *s = (float *)buf;
+        for (size_t n = 0; n < num_samples; ++n) {
+            double xr = (double)s[n * 2u + 0u];
+            double xi = (double)s[n * 2u + 1u];
+            s[n * 2u + 0u] = (float)(xr * cr - xi * ci);
+            s[n * 2u + 1u] = (float)(xr * ci + xi * cr);
+            double nr = cr * wr - ci * wi;
+            double ni = cr * wi + ci * wr;
+            cr = nr; ci = ni;
+            if ((n & 255u) == 255u) {
+                double inv = 1.0 / sqrt(cr * cr + ci * ci);
+                cr *= inv; ci *= inv;
+            }
+        }
+    } else if (fmt == A9000_FMT_CS8) {
+        int8_t *s = (int8_t *)buf;
+        for (size_t n = 0; n < num_samples; ++n) {
+            double xr = (double)s[n * 2u + 0u];
+            double xi = (double)s[n * 2u + 1u];
+            long yr = lrint(xr * cr - xi * ci);
+            long yi = lrint(xr * ci + xi * cr);
+            if (yr > 127) yr = 127; else if (yr < -128) yr = -128;
+            if (yi > 127) yi = 127; else if (yi < -128) yi = -128;
+            s[n * 2u + 0u] = (int8_t)yr;
+            s[n * 2u + 1u] = (int8_t)yi;
+            double nr = cr * wr - ci * wi;
+            double ni = cr * wi + ci * wr;
+            cr = nr; ci = ni;
+            if ((n & 255u) == 255u) {
+                double inv = 1.0 / sqrt(cr * cr + ci * ci);
+                cr *= inv; ci *= inv;
+            }
+        }
+    } else {
+        int16_t *s = (int16_t *)buf;
+        const long lo = (fmt == A9000_FMT_RAW14) ? -8192 : -32768;
+        const long hi = (fmt == A9000_FMT_RAW14) ?  8191 :  32767;
+        for (size_t n = 0; n < num_samples; ++n) {
+            double xr = (double)s[n * 2u + 0u];
+            double xi = (double)s[n * 2u + 1u];
+            long yr = lrint(xr * cr - xi * ci);
+            long yi = lrint(xr * ci + xi * cr);
+            if (yr > hi) yr = hi; else if (yr < lo) yr = lo;
+            if (yi > hi) yi = hi; else if (yi < lo) yi = lo;
+            s[n * 2u + 0u] = (int16_t)yr;
+            s[n * 2u + 1u] = (int16_t)yi;
+            double nr = cr * wr - ci * wi;
+            double ni = cr * wi + ci * wr;
+            cr = nr; ci = ni;
+            if ((n & 255u) == 255u) {
+                double inv = 1.0 / sqrt(cr * cr + ci * ci);
+                cr *= inv; ci *= inv;
+            }
         }
     }
 }

@@ -1,0 +1,207 @@
+options:
+  parameters:
+    author: Kitchen Sink Labs
+    catch_exceptions: 'True'
+    category: '[GRC Hier Blocks]'
+    cmake_opt: ''
+    comment: 'Netgear Nighthawk A9000 2x2 Phase-Coherent MIMO Spatial Null/Peak Steerer'
+    copyright: 'MIT License'
+    description: 'Steers phase weight exp(j*theta) on WF1 and compares WF0 vs Steered Beam'
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: qt_gui
+    hier_block_src_path: '.:'
+    id: a9000_mimo_null_steerer
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run: 'True'
+    run_command: '{python} -u {filename}'
+    run_options: prompt
+    sizing_mode: fixed
+    thread_safe_setters: ''
+    title: 'a9000-sdr 2x2 MIMO Phase-Steered Beamformer'
+    window_size: (1280,800)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [8, 8]
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: center_freq
+  id: variable
+  parameters:
+    comment: ''
+    value: '2442e6'
+  states:
+    coordinate: [208, 12.0]
+    rotation: 0
+    state: true
+- name: samp_rate
+  id: variable
+  parameters:
+    comment: '2x2 MIMO per-channel rate: 20/40/80/160 MSps'
+    value: '80e6'
+  states:
+    coordinate: [320, 12.0]
+    rotation: 0
+    state: true
+- name: steer_deg
+  id: variable_qtgui_range
+  parameters:
+    comment: 'Sweep -180..+180 deg to steer spatial beam or null'
+    gui_hint: ''
+    label: 'WF1 Phase Steering (deg)'
+    min_len: '200'
+    orient: QtCore.Qt.Horizontal
+    rangeType: float
+    start: '-180'
+    step: '1'
+    stop: '180'
+    value: '0'
+    widget: counter_slider
+  states:
+    coordinate: [448, 12.0]
+    rotation: 0
+    state: true
+- name: soapy_custom_source_0
+  id: soapy_custom_source
+  parameters:
+    affinity: ''
+    agc0: 'True'
+    agc1: 'True'
+    alias: ''
+    antenna0: RX0
+    antenna1: RX1
+    bandwidth0: '80e6'
+    bandwidth1: '80e6'
+    center_freq0: center_freq
+    center_freq1: center_freq
+    comment: '2-channel phase-coherent MIMO (WF0 + WF1)'
+    dc_offset0: '0'
+    dc_offset1: '0'
+    dc_removal0: 'True'
+    dc_removal1: 'True'
+    dev_args: ''
+    driver: a9000
+    freq_correction0: '0'
+    freq_correction1: '0'
+    gain0: '15'
+    gain1: '15'
+    iq_balance0: '0'
+    iq_balance1: '0'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    nchan: '2'
+    samp_rate: samp_rate
+    settings0: ''
+    settings1: ''
+    stream_args: ''
+    tune_args0: ''
+    tune_args1: ''
+    type: fc32
+  states:
+    coordinate: [120, 200.0]
+    rotation: 0
+    state: true
+- name: blocks_multiply_const_vxx_0
+  id: blocks_multiply_const_vxx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 'Complex phase shift exp(j * steer_deg)'
+    const: 'complex(math.cos(math.radians(steer_deg)), math.sin(math.radians(steer_deg)))'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    coordinate: [424, 284.0]
+    rotation: 0
+    state: true
+- name: blocks_add_xx_0
+  id: blocks_add_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 'WF0 + w * WF1'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_inputs: '2'
+    type: complex
+    vlen: '1'
+  states:
+    coordinate: [648, 240.0]
+    rotation: 0
+    state: true
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters:
+    affinity: ''
+    alias: ''
+    alpha1: '1.0'
+    alpha2: '1.0'
+    autoscale: 'False'
+    average: '0.2'
+    axislabels: 'True'
+    bw: samp_rate
+    color1: '"blue"'
+    color2: '"green"'
+    comment: ''
+    ctrlpanel: 'False'
+    fc: center_freq
+    fftsize: '1024'
+    freqhalf: 'True'
+    grid: 'True'
+    gui_hint: ''
+    label: Relative Gain
+    label1: 'WF0 Ref'
+    label2: 'Steered Beam (WF0 + w*WF1)'
+    legend: 'True'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    name: '"a9000-sdr 2x2 MIMO Steered Beam vs WF0"'
+    nconnections: '2'
+    showports: 'False'
+    tr_chan: '0'
+    tr_level: '0.0'
+    tr_mode: qtgui.TRIG_MODE_FREE
+    tr_tag: '""'
+    type: complex
+    units: dBFS
+    update_time: '0.05'
+    width1: '1'
+    width2: '2'
+    wintype: window.WIN_HANN
+    ymax: '-10'
+    ymin: '-110'
+  states:
+    coordinate: [824, 184.0]
+    rotation: 0
+    state: true
+- name: import_0
+  id: import
+  parameters:
+    alias: ''
+    comment: ''
+    imports: import math
+  states:
+    coordinate: [640, 12.0]
+    rotation: 0
+    state: true
+
+connections:
+- [soapy_custom_source_0, '0', blocks_add_xx_0, '0']
+- [soapy_custom_source_0, '0', qtgui_freq_sink_x_0, '0']
+- [soapy_custom_source_0, '1', blocks_multiply_const_vxx_0, '0']
+- [blocks_multiply_const_vxx_0, '0', blocks_add_xx_0, '1']
+- [blocks_add_xx_0, '0', qtgui_freq_sink_x_0, '1']
+
+metadata:
+  file_format: 1
+  grc_version: 3.10.9.2

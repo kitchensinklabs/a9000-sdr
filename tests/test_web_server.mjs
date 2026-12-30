@@ -151,11 +151,20 @@ try {
   const st2g80 = await nextMatch(statusQueue, (m) => Math.round(m.freq_mhz) === 2442 && Math.round(m.bw_mhz) === 80);
   assert.equal(Math.round(st2g80.bw_mhz), 80);
 
-  // Tune 2400 MHz @ 80 MHz and verify clean snap to Ch 1 (2412 MHz, no uint32 underflow)
+  // Tune 2402.0 MHz (BLE Ch 37, below Wi-Fi Ch 1) @ 80 MHz and verify Hybrid LO (2412) + NCO (-10 MHz)
   statusQueue.length = 0;
-  ws.send(JSON.stringify({ cmd: 'tune', freq_mhz: 2400, bw_mhz: 80, rate_msps: 80 }));
-  const st2gLo = await nextMatch(statusQueue, (m) => Math.round(m.freq_mhz) === 2412 && Math.round(m.bw_mhz) === 80);
-  assert.equal(Math.round(st2gLo.freq_mhz), 2412);
+  ws.send(JSON.stringify({ cmd: 'tune', freq_mhz: 2402, bw_mhz: 80, rate_msps: 80 }));
+  const st2gLo = await nextMatch(statusQueue, (m) => Math.abs(m.freq_mhz - 2402) < 0.01 && Math.round(m.bw_mhz) === 80);
+  assert.equal(Math.round(st2gLo.freq_mhz), 2402);
+  assert.equal(Math.round(st2gLo.hw_freq_mhz), 2412);
+  assert.ok(Math.abs(st2gLo.nco_khz - (-10000)) < 1.0, `Expected -10000 kHz NCO, got ${st2gLo.nco_khz}`);
+
+  // Tune fractional sub-MHz 2437.5 MHz and verify exact NCO (+500 kHz on LO 2437 MHz)
+  statusQueue.length = 0;
+  ws.send(JSON.stringify({ cmd: 'tune', freq_mhz: 2437.5, bw_mhz: 80, rate_msps: 80 }));
+  const stSub = await nextMatch(statusQueue, (m) => Math.abs(m.freq_mhz - 2437.5) < 0.01);
+  assert.equal(Math.round(stSub.hw_freq_mhz), 2437);
+  assert.ok(Math.abs(stSub.nco_khz - 500) < 1.0, `Expected +500 kHz NCO, got ${stSub.nco_khz}`);
 
   // Switch to 2x2 MIMO and test live coherence + per-chain gain isolation via WASM-SIMD128
   binQueue.length = 0;

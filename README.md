@@ -22,7 +22,11 @@
 
 ## Real-Time WebGL2 / WebAssembly SIMD128 GUI (`a9000_web`)
 
-Powered by [`whitehatgl`](https://github.com/jstockdale/whitehatrf) (single-context WebGL2 with `R32F` GPU ring waterfalls, 16-tap max-reduction, instanced anti-aliased traces, and automatic Canvas 2D fallback) paired with a 5 KiB WebAssembly SIMD128 radix-4 FFT & MIMO cross-correlation kernel — served directly from a zero-dependency C11 HTTP/WebSocket server linked to `liba9000sdr`.
+Powered by [`whitehatgl`](https://github.com/jstockdale/whitehatrf) (single-context WebGL2 with `R32F` GPU ring waterfalls, 16-tap max-reduction, instanced anti-aliased traces, and automatic Canvas 2D fallback) paired with a 7.5 KiB WebAssembly SIMD128 radix-4 FFT, DC-notch, 2×2 MIMO phased-array beamformer, and cross-spectrum phase/coherence kernel — served directly from a zero-dependency C11 HTTP/WebSocket server linked to `liba9000sdr`.
+
+Highlights of the browser workbench:
+- **Real-Time 2×2 MIMO Phased-Array Beamformer & Null Steerer:** Switch between dual-chain inspection and **Beamform** view with live `Δθ` (`-180°..+180°`) and `|w|` sliders, one-click **`Auto-Peak`** (`+3 dB` coherent combining), **`Auto-Null`** (`>45 dB` interference cancellation), **`Cal 0°`** boresight phase calibration, green steering needle on the polar compass, and per-bin **Cross-Spectrum Phase `∠S₀₁(f)` + Coherence `γ²(f)`** plot.
+- **Lab-Grade Spectrum UX:** One-click SIMD128 **`DC`** notch, interactive hover & click **delta-marker HUD** (`f`, `dBFS`, `Peak`, `M1 Δf / ΔP / integrated band power`), live **Wi-Fi/BLE channel occupancy strip**, and one-click browser **SigMF 1.2 recording (`Rec`)** downloading `.sigmf-data` + `.sigmf-meta` for SISO or 2-channel interleaved MIMO.
 
 ### Phase-Coherent 2×2 MIMO Live View (`WF0 + WF1`)
 ![a9000-sdr Live 2x2 MIMO WebGL2/WASM GUI](docs/gui_mimo_live.png)
@@ -38,7 +42,7 @@ Powered by [`whitehatgl`](https://github.com/jstockdale/whitehatrf) (single-cont
 
 | Parameter | Verified Capability |
 |---|---|
-| **Frequency Coverage** | **2.4 GHz** (2412–2484 MHz), **5 GHz** (5180–5885 MHz), **6 GHz** (5955–7115 MHz) |
+| **Frequency Coverage** | **2.4 GHz** (`2380–2516 MHz` continuous, HW LO `2412–2484 MHz` + digital NCO — covers BLE Ch 37/38/39 & sub-MHz tuning) · **5 & 6 GHz** (`5120–7175 MHz` continuous, HW LO `5180–5885` / `5955–7115 MHz` + phase-coherent digital NCO) |
 | **RF Channel Bandwidth** | **20 / 40 / 80 MHz** on 2.4 GHz (full ISM + BLE in one shot!) · **20 / 40 / 80 / 160 MHz** on 5 & 6 GHz (`±0.9 dB` flatness @ 160 MHz in 6 GHz) |
 | **ADC/DFE ICAP Sample Rate** | **40 / 80 / 160 / 320 MSps** (SISO) · **20 / 40 / 80 / 160 MSps per chain** (2×2 MIMO, 320 Mwords/s aggregate) |
 | **RX Channels & MIMO** | **1×1 SISO** (4,096 samples/burst) & **Phase-Coherent 2×2 MIMO** (`WF0 + WF1`, 2,048 samples/ch/burst, **`\|ρ\| = 0.9884 @ lag = 0`**, **`>54 dB`** per-chain gain isolation) |
@@ -164,14 +168,17 @@ A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_scan -B 6g -l 0 -C
 </picture>
 
 ```bash
-# Full-ISM 2.4 GHz 80 MHz capture (all Wi-Fi Ch 1–13 + 40 BLE channels, manual gain)
+# Full-ISM 2.4 GHz 80 MHz SigMF 1.2 recording (-m writes .sigmf-data + .sigmf-meta)
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
-  -f 2442 -b 80 -s 160 -g 2,3,4 -F cs16 -n 200 -S -o ism_24g_80m.cs16
+  -m -f 2442 -b 80 -s 160 -g 2,3,4 -F cs16 -n 200 -S -o ism_24g_80m
 
-# Phase-coherent 2x2 MIMO capture (-M) with independent per-chain gain (-g WF0, -G WF1)
-# Writes WF0 to mimo_24g.cf32 and WF1 to mimo_24g.cf32.ch1, printing |rho| and phase delta
+# Phase-coherent 2x2 MIMO SigMF 1.2 recording (-M -m writes sample-interleaved 2-ch SigMF)
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
-  -M -f 2442 -b 80 -s 80 -g 2,3,4 -G 2,3,4 -F cf32 -n 200 -S -o mimo_24g.cf32
+  -M -m -f 2442 -b 80 -s 80 -g 2,3,4 -G 2,3,4 -F cf32 -n 200 -S -o mimo_24g
+
+# Sub-MHz / BLE Ch 37 hybrid LO + digital NCO tuning (1 Hz continuous resolution)
+A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
+  -f 2402.0 -b 80 -s 80 -g 2,3,4 -F cs16 -n 100 -S -o ble_ch37.cs16
 
 # SISO 6 GHz 160 MHz wideband capture (819,200 CF32 samples) + offline FFT plot
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
@@ -182,15 +189,20 @@ python3 tools/a9000_spectrum.py capture_6g.cf32 -F cf32 -f 6185 -s 160 --fft 102
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx -f 5210 -b 80 -s 80 -F cs8 -n 0 -S
 ```
 
-### 4. SoapySDR Plugin (`driver=a9000`, 2 RX Channels)
-Exposes **2 phase-coherent RX channels** (`RX0 = WF0`, `RX1 = WF1`) with independent per-channel `LNA`/`LPF`/`DIG` gain and automatic SISO (`{0}`, MTU 4096) vs 2×2 MIMO (`{0, 1}`, MTU 2048) streaming for GNU Radio, SDR++, and custom C++/Python apps:
+### 4. SoapySDR Plugin (`driver=a9000`, 2 RX Channels) & GNU Radio Examples
+Exposes **2 phase-coherent RX channels** (`RX0 = WF0`, `RX1 = WF1`) with band-aware filter bandwidth lists, software DC-offset removal (`hasDCOffsetMode`), monotonic burst timestamps (`SOAPY_SDR_HAS_TIME`), independent per-channel `LNA`/`LPF`/`DIG` gain, and automatic SISO (`{0}`, MTU 4096) vs 2×2 MIMO (`{0, 1}`, MTU 2048) streaming for GNU Radio, SDR++, and Python apps:
 ```bash
 SOAPY_SDR_PLUGIN_PATH=./build/soapy A9000_FW_DIR=~/.local/share/a9000-fw \
-  SoapySDRUtil --find="driver=a9000"
-
-SOAPY_SDR_PLUGIN_PATH=./build/soapy A9000_FW_DIR=~/.local/share/a9000-fw \
   SoapySDRUtil --probe="driver=a9000"
+
+# Ready-to-run Python SoapySDR 2x2 MIMO beamformer & null-steering demo
+SOAPY_SDR_PLUGIN_PATH=./build/soapy A9000_FW_DIR=~/.local/share/a9000-fw \
+  python3 examples/soapy_mimo_beamform.py --freq 2442 --bw 80 --rate 80 --dc
 ```
+Ready-to-open GNU Radio Companion 3.10 flowgraphs are included in [`examples/`](examples/):
+- [`examples/gnuradio_a9000_siso.grc`](examples/gnuradio_a9000_siso.grc) — Wideband SISO spectrum + waterfall sink
+- [`examples/gnuradio_a9000_mimo_null.grc`](examples/gnuradio_a9000_mimo_null.grc) — Interactive 2×2 MIMO phase/amplitude null steerer
+- [`examples/soapy_mimo_beamform.py`](examples/soapy_mimo_beamform.py) — CLI 2×2 MIMO coherence, Auto-Peak, and Auto-Null demonstration
 
 ---
 

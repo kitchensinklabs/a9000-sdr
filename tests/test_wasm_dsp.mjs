@@ -154,4 +154,84 @@ const dsp = new A9000Dsp();
   assert.ok(Math.abs(r3.peakDb[k] - r3.instantDb[k]) < 0.01, 'resetHold() should clear previous peak');
 }
 
+// 6. DC-Notch suppresses center DC offset by >40 dB while preserving AC tone
+{
+  dsp.setFftSize(1024);
+  dsp.resetHold();
+  const buf = new Int16Array(2048 * 2);
+  for (let i = 0; i < 2048; i++) {
+    const phi = (2 * Math.PI * 100 * i) / 1024;
+    buf[2 * i]     = Math.round(4000 + 8000 * Math.cos(phi));
+    buf[2 * i + 1] = Math.round(-3000 + 8000 * Math.sin(phi));
+  }
+  const raw = new Uint8Array(buf.buffer);
+  const noNotch = dsp.computeSpectrum(raw, 2048, false, 0, 1.0, false);
+  dsp.resetHold();
+  const notched = dsp.computeSpectrum(raw, 2048, false, 0, 1.0, true);
+  assert.ok(noNotch.instantDb[512] - notched.instantDb[512] > 40.0,
+    `Expected >40 dB DC notch, got ${noNotch.instantDb[512]} -> ${notched.instantDb[512]}`);
+  assert.ok(Math.abs(noNotch.instantDb[512 + 100] - notched.instantDb[512 + 100]) < 0.2,
+    'DC notch must not attenuate AC tone');
+}
+
+// 7. 2x2 MIMO SIMD128 Beamformer: constructive Auto-Peak (+3 dB) & destructive Auto-Null (>45 dB cancel)
+{
+  dsp.setFftSize(1024);
+  dsp.resetHold();
+  const N = 2048;
+  const phaseRad = (53.0 * Math.PI) / 180.0; // ch0 leads ch1 by +53 deg
+  const c0 = new Int16Array(N * 2);
+  const c1 = new Int16Array(N * 2);
+  for (let i = 0; i < N; i++) {
+    const phi = (2 * Math.PI * 180 * i) / 1024;
+    c0[2 * i]     = Math.round(12000 * Math.cos(phi + phaseRad));
+    c0[2 * i + 1] = Math.round(12000 * Math.sin(phi + phaseRad));
+    c1[2 * i]     = Math.round(12000 * Math.cos(phi));
+    c1[2 * i + 1] = Math.round(12000 * Math.sin(phi));
+  }
+  const b0 = new Uint8Array(c0.buffer);
+  const b1 = new Uint8Array(c1.buffer);
+  const ref = dsp.computeSpectrum(b0, N, false, 0, 1.0);
+  const peak = dsp.computeBeamform(b0, b1, N, false, 53.0, 1.0, 1.0);
+  const nul  = dsp.computeBeamform(b0, b1, N, false, 53.0 - 180.0, 1.0, 1.0);
+  const bin = 512 + 180;
+  const gainDb = peak.instantDb[bin] - ref.instantDb[bin];
+  const nullDb = ref.instantDb[bin] - nul.instantDb[bin];
+  assert.ok(gainDb > 2.8 && gainDb < 3.2, `Expected +3 dB beamform gain, got ${gainDb.toFixed(2)} dB`);
+  assert.ok(nullDb > 45.0, `Expected >45 dB spatial null depth, got ${nullDb.toFixed(1)} dB`);
+}
+
+// 8. Per-Bin Cross-Spectrum Phase & Coherence separates two simultaneous spatially distinct emitters
+{
+  dsp.setFftSize(1024);
+  dsp.resetHold();
+  const N = 2048;
+  const phA = (40.0 * Math.PI) / 180.0;
+  const phB = (-110.0 * Math.PI) / 180.0;
+  const c0 = new Int16Array(N * 2);
+  const c1 = new Int16Array(N * 2);
+  for (let i = 0; i < N; i++) {
+    const fA = (2 * Math.PI * 150 * i) / 1024;
+    const fB = (2 * Math.PI * -200 * i) / 1024;
+    c0[2 * i]     = Math.round(7000 * Math.cos(fA + phA) + 7000 * Math.cos(fB + phB));
+    c0[2 * i + 1] = Math.round(7000 * Math.sin(fA + phA) + 7000 * Math.sin(fB + phB));
+    c1[2 * i]     = Math.round(7000 * Math.cos(fA)       + 7000 * Math.cos(fB));
+    c1[2 * i + 1] = Math.round(7000 * Math.sin(fA)       + 7000 * Math.sin(fB));
+  }
+  const b0 = new Uint8Array(c0.buffer);
+  const b1 = new Uint8Array(c1.buffer);
+  const xs = dsp.computeCrossSpectrum(b0, b1, N, false, 0.0, 0.5);
+  const kA = 512 + 150;
+  const kB = 512 - 200;
+  assert.ok(xs.coherence[kA] > 0.98, `Expected gamma^2(A) > 0.98, got ${xs.coherence[kA]}`);
+  assert.ok(xs.coherence[kB] > 0.98, `Expected gamma^2(B) > 0.98, got ${xs.coherence[kB]}`);
+  assert.ok(Math.abs(xs.phaseDeg[kA] - 40.0) < 1.0, `Expected +40 deg at A, got ${xs.phaseDeg[kA]}`);
+  assert.ok(Math.abs(xs.phaseDeg[kB] - (-110.0)) < 1.0, `Expected -110 deg at B, got ${xs.phaseDeg[kB]}`);
+
+  // Boresight calibration offset (+40 deg -> A reads 0 deg, B reads -150 deg)
+  const xsCal = dsp.computeCrossSpectrum(b0, b1, N, false, 40.0, 0.5);
+  assert.ok(Math.abs(xsCal.phaseDeg[kA]) < 1.0, `Expected 0 deg after cal, got ${xsCal.phaseDeg[kA]}`);
+  assert.ok(Math.abs(xsCal.phaseDeg[kB] - (-150.0)) < 1.0, `Expected -150 deg after cal, got ${xsCal.phaseDeg[kB]}`);
+}
+
 console.log('All a9000-sdr WASM-SIMD128 DSP unit tests passed.');

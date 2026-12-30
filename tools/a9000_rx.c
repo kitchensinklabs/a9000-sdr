@@ -57,6 +57,16 @@ static const char *format_name(a9000_format_t fmt) {
     }
 }
 
+static const char *sigmf_datatype(a9000_format_t fmt) {
+    switch (fmt) {
+    case A9000_FMT_CF32:  return "cf32_le";
+    case A9000_FMT_CS8:   return "ci8";
+    case A9000_FMT_CS16:
+    case A9000_FMT_RAW14:
+    default:              return "ci16_le";
+    }
+}
+
 struct ch_accum {
     double sum_i, sum_q, sum_i2, sum_q2;
     double peak_abs;
@@ -66,6 +76,8 @@ struct rx_writer {
     FILE          *fp_ch0;
     FILE          *fp_ch1;       /* non-NULL in MIMO mode when writing to files */
     bool           stdout_mimo;  /* true if '-o -' in MIMO mode (writes planar [ch0][ch1]) */
+    bool           sigmf_interleave; /* true if '-m' in MIMO mode (sample-interleaved Ch0/Ch1) */
+    uint8_t       *interleave_buf;
     a9000_format_t fmt;
     bool           mimo;
     bool           compute_stats;
@@ -102,7 +114,18 @@ static int rx_cb(const void *samples, size_t num_samples,
     const uint8_t *ch1 = (meta && meta->num_channels == 2u) ? (ch0 + nbytes_ch) : NULL;
 
     if (w->fp_ch0) {
-        if (w->stdout_mimo && ch1) {
+        if (w->sigmf_interleave && ch1 && w->interleave_buf) {
+            const size_t bps = bytes_per_sample(w->fmt);
+            for (size_t k = 0; k < num_samples; ++k) {
+                memcpy(w->interleave_buf + (2u * k) * bps,      ch0 + k * bps, bps);
+                memcpy(w->interleave_buf + (2u * k + 1u) * bps, ch1 + k * bps, bps);
+            }
+            if (fwrite(w->interleave_buf, 1, nbytes_ch * 2u, w->fp_ch0) != nbytes_ch * 2u) {
+                w->write_err = errno ? errno : EIO;
+                return 1;
+            }
+            w->write_bytes += nbytes_ch * 2u;
+        } else if (w->stdout_mimo && ch1) {
             if (fwrite(ch0, 1, nbytes_ch * 2u, w->fp_ch0) != nbytes_ch * 2u) {
                 w->write_err = errno ? errno : EIO;
                 return 1;
@@ -197,6 +220,8 @@ static void usage(const char *prog) {
         "  -G <lna,lpf,dig>  Independent manual RX gain for Ch1 (WF1) in 2x2 MIMO mode\n"
         "  -o <path>         Output file path ('-' for stdout; omit for stats-only benchmark)\n"
         "                    In -M mode, writes Ch0 to <path> and Ch1 to <path>.ch1\n"
+        "  -m                Write SigMF 1.2 dataset (<path>.sigmf-data + <path>.sigmf-meta)\n"
+        "                    (in -M mode, interleaves Ch0/Ch1 with core:num_channels = 2)\n"
         "  -w <fw_dir>       Directory containing MT7925 stock firmware .bin files\n"
         "  -d <index>        Device index if multiple adapters are attached (default: 0)\n"
         "  -R                Force firmware reload (WFSYS reset) on open\n"
@@ -215,13 +240,14 @@ int main(int argc, char **argv) {
     bool use_gain0 = false, use_gain1 = false;
     a9000_gain_t gain0 = {0, 0, 0}, gain1 = {0, 0, 0};
     const char *out_path = NULL;
+    bool sigmf = false;
     const char *fw_dir = NULL;
     int dev_idx = 0;
     bool force_reload = false;
     bool do_stats = false;
 
     int opt;
-    while ((opt = getopt(argc, argv, "f:b:s:MF:n:g:G:o:w:d:RSh")) != -1) {
+    while ((opt = getopt(argc, argv, "f:b:s:MF:n:g:G:o:mw:d:RSh")) != -1) {
         switch (opt) {
         case 'f': freq_mhz = atof(optarg); break;
         case 'b': bw_mhz = atof(optarg); break;
@@ -255,6 +281,7 @@ int main(int argc, char **argv) {
             use_gain1 = true;
             break;
         case 'o': out_path = optarg; break;
+        case 'm': sigmf = true; break;
         case 'w': fw_dir = optarg; break;
         case 'd': dev_idx = atoi(optarg); break;
         case 'R': force_reload = true; break;
@@ -279,11 +306,40 @@ int main(int argc, char **argv) {
 
     FILE *fp_ch0 = NULL, *fp_ch1 = NULL;
     char *ch1_path = NULL;
+    char *sigmf_data_path = NULL;
+    char *sigmf_meta_path = NULL;
+    uint8_t *interleave_buf = NULL;
     bool stdout_mimo = false;
+    if (sigmf && (!out_path || strcmp(out_path, "-") == 0)) {
+        fprintf(stderr, "SigMF mode (-m) requires a file output path via -o <base>\n");
+        return 2;
+    }
     if (out_path) {
         if (strcmp(out_path, "-") == 0) {
             fp_ch0 = stdout;
             stdout_mimo = mimo;
+        } else if (sigmf) {
+            size_t blen = strlen(out_path);
+            if (blen > 11 && strcmp(out_path + blen - 11, ".sigmf-data") == 0) blen -= 11;
+            else if (blen > 11 && strcmp(out_path + blen - 11, ".sigmf-meta") == 0) blen -= 11;
+            sigmf_data_path = malloc(blen + 16u);
+            sigmf_meta_path = malloc(blen + 16u);
+            if (!sigmf_data_path || !sigmf_meta_path) {
+                free(sigmf_data_path); free(sigmf_meta_path); return 1;
+            }
+            snprintf(sigmf_data_path, blen + 16u, "%.*s.sigmf-data", (int)blen, out_path);
+            snprintf(sigmf_meta_path, blen + 16u, "%.*s.sigmf-meta", (int)blen, out_path);
+            fp_ch0 = fopen(sigmf_data_path, "wb");
+            if (!fp_ch0) {
+                fprintf(stderr, "Cannot open SigMF data file '%s': %s\n", sigmf_data_path, strerror(errno));
+                free(sigmf_data_path); free(sigmf_meta_path); return 1;
+            }
+            if (mimo) {
+                interleave_buf = malloc(A9000_MIMO_BURST_SAMPLES * 2u * bytes_per_sample(fmt));
+                if (!interleave_buf) {
+                    fclose(fp_ch0); free(sigmf_data_path); free(sigmf_meta_path); return 1;
+                }
+            }
         } else {
             fp_ch0 = fopen(out_path, "wb");
             if (!fp_ch0) {
@@ -390,9 +446,19 @@ int main(int argc, char **argv) {
     w.fp_ch0 = fp_ch0;
     w.fp_ch1 = fp_ch1;
     w.stdout_mimo = stdout_mimo;
+    w.sigmf_interleave = sigmf && mimo;
+    w.interleave_buf = interleave_buf;
     w.fmt = fmt;
     w.mimo = mimo;
     w.compute_stats = do_stats;
+
+    char start_iso[32] = "1970-01-01T00:00:00Z";
+    if (sigmf) {
+        time_t now_s = time(NULL);
+        struct tm gtm;
+        gmtime_r(&now_s, &gtm);
+        strftime(start_iso, sizeof(start_iso), "%Y-%m-%dT%H:%M:%SZ", &gtm);
+    }
 
     a9000_stats_t st;
     memset(&st, 0, sizeof(st));
@@ -400,6 +466,55 @@ int main(int argc, char **argv) {
     rc = a9000_stream_rx(dev, fmt, num_bursts, rx_cb, &w, &st);
     uint64_t dt_us = now_us() - t0;
     double dt_s = (dt_us > 0) ? ((double)dt_us / 1e6) : 1e-6;
+
+    if (sigmf && sigmf_meta_path && !w.write_err) {
+        FILE *fm = fopen(sigmf_meta_path, "w");
+        if (fm) {
+            fprintf(fm,
+                "{\n"
+                "  \"global\": {\n"
+                "    \"core:datatype\": \"%s\",\n"
+                "    \"core:sample_rate\": %u,\n"
+                "    \"core:num_channels\": %u,\n"
+                "    \"core:version\": \"1.2.0\",\n"
+                "    \"core:hw\": \"Netgear Nighthawk A9000 (MediaTek MT7925U Connac 3)\",\n"
+                "    \"core:recorder\": \"a9000_rx\",\n"
+                "    \"core:description\": \"a9000-sdr %s Mode-1 ICAP capture (%llu bursts, %llu samples/ch)\",\n"
+                "    \"a9000:rf_bandwidth_hz\": %u,\n"
+                "    \"a9000:burst_count\": %llu,\n"
+                "    \"a9000:seq_dropped\": %llu,\n"
+                "    \"a9000:agc\": [%s, %s],\n"
+                "    \"a9000:gain\": [[%u, %u, %u], [%u, %u, %u]]\n"
+                "  },\n"
+                "  \"captures\": [\n"
+                "    {\n"
+                "      \"core:sample_start\": 0,\n"
+                "      \"core:frequency\": %llu,\n"
+                "      \"core:datetime\": \"%s\"\n"
+                "    }\n"
+                "  ],\n"
+                "  \"annotations\": []\n"
+                "}\n",
+                sigmf_datatype(fmt),
+                a9000_get_sample_rate(dev),
+                mimo ? 2u : 1u,
+                mimo ? "2x2 phase-coherent MIMO" : "SISO",
+                (unsigned long long)st.bursts_rx,
+                (unsigned long long)st.samples_rx,
+                a9000_get_bandwidth(dev),
+                (unsigned long long)st.bursts_rx,
+                (unsigned long long)st.seq_dropped,
+                use_gain0 ? "false" : "true",
+                use_gain1 ? "false" : "true",
+                gain0.lna, gain0.lpf, gain0.digital,
+                gain1.lna, gain1.lpf, gain1.digital,
+                (unsigned long long)actual_freq,
+                start_iso);
+            fclose(fm);
+            fprintf(stderr, "[a9000_rx] SigMF dataset written: '%s' + '%s'\n",
+                    sigmf_data_path, sigmf_meta_path);
+        }
+    }
 
     fprintf(stderr,
             "[a9000_rx] Done (%s): bursts=%llu (mcu=%u, seq_ok=%llu, drop=%llu, spins=%u) "
@@ -446,5 +561,8 @@ cleanup:
     if (fp_ch0 && fp_ch0 != stdout) fclose(fp_ch0);
     if (fp_ch1) fclose(fp_ch1);
     free(ch1_path);
+    free(sigmf_data_path);
+    free(sigmf_meta_path);
+    free(interleave_buf);
     return (rc == A9000_OK) ? 0 : 1;
 }

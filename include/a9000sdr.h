@@ -107,13 +107,17 @@ void a9000_close(a9000_dev_t *dev);
 
 /* ---- Frequency, bandwidth, sample rate, and gain ---- */
 
-/* Tune center frequency in Hz (2412..2484 MHz, 5180..5885 MHz, 5955..7115 MHz)
+/* Tune center frequency in Hz with 1 Hz continuous resolution across:
+ *   - 2.4 GHz: 2380..2516 MHz (hardware LO 2412..2484 MHz + phase-coherent digital NCO)
+ *   - 5 / 6 GHz: 5120..7175 MHz (hardware LO 5180..5885 / 5955..7115 MHz + digital NCO)
  * and RF channel bandwidth in Hz (20/40/80 MHz on 2.4 GHz; 20/40/80/160 MHz on 5/6 GHz).
- * Returns actual snapped center frequency via actual_freq_hz (optional). */
+ * Returns actual center frequency via actual_freq_hz (optional). */
 int a9000_set_frequency(a9000_dev_t *dev, uint64_t freq_hz, uint32_t bw_hz,
                         uint64_t *actual_freq_hz);
 
 uint64_t a9000_get_frequency(const a9000_dev_t *dev);
+uint64_t a9000_get_hw_frequency(const a9000_dev_t *dev);
+int64_t  a9000_get_nco_offset(const a9000_dev_t *dev);
 uint32_t a9000_get_bandwidth(const a9000_dev_t *dev);
 
 /* Select per-chain ADC/DFE ICAP sample rate:
@@ -174,6 +178,11 @@ uint32_t a9000_decode_burst_raw14_mimo(const uint8_t raw16k[16384], uint16_t wr_
 void a9000_decode_burst_cs8_mimo(const uint8_t raw8k[8192], uint16_t wr_ptr,
                                  a9000_format_t out_fmt,
                                  void *out_ch0, void *out_ch1);
+
+/* In-place complex NCO frequency shift: x[n] *= exp(-j * 2*pi * offset_hz / sample_rate_hz * n).
+ * Used for hybrid 1 Hz continuous tuning (offset_hz = target_freq_hz - hw_lo_hz). */
+void a9000_nco_mix(void *buf, size_t num_samples, a9000_format_t fmt,
+                   double offset_hz, double sample_rate_hz);
 
 const char *a9000_strerror(int err);
 

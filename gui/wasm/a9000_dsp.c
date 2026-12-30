@@ -69,7 +69,7 @@ static void pass2(float *re, float *im, const float *tw, int n, int h) {
   }
 }
 
-static void transform_accumulate(float *re, float *im, const float *tw, int n, float *sum, float *peak) {
+static void transform_core(float *re, float *im, const float *tw, int n) {
   int B = n;
   if ((__builtin_ctz(n) & 1) != 0) {
     pass2(re, im, tw, n, n >> 1);
@@ -95,6 +95,16 @@ static void transform_accumulate(float *re, float *im, const float *tw, int n, f
                                      wasm_f32x4_mul(wasm_i32x4_shuffle(yr, yr, 1, 1, 3, 3), sign_alt));
     const v128_t zi = wasm_f32x4_add(wasm_i32x4_shuffle(yi, yi, 0, 0, 2, 2),
                                      wasm_f32x4_mul(wasm_i32x4_shuffle(yi, yi, 1, 1, 3, 3), sign_alt));
+    wasm_v128_store(re + i, zr);
+    wasm_v128_store(im + i, zi);
+  }
+}
+
+static void transform_accumulate(float *re, float *im, const float *tw, int n, float *sum, float *peak) {
+  transform_core(re, im, tw, n);
+  for (int i = 0; i < n; i += 4) {
+    const v128_t zr = wasm_v128_load(re + i);
+    const v128_t zi = wasm_v128_load(im + i);
     const v128_t p = wasm_f32x4_add(wasm_f32x4_mul(zr, zr), wasm_f32x4_mul(zi, zi));
     wasm_v128_store(sum + i, wasm_f32x4_add(wasm_v128_load(sum + i), p));
     wasm_v128_store(peak + i, wasm_f32x4_pmax(wasm_v128_load(peak + i), p));
@@ -231,5 +241,87 @@ void mimo_xcorr_lags(const float *ch0, const float *ch1, int n, int max_lag,
     const int idx = lag + max_lag;
     out_re[idx] = cr * inv_denom;
     out_im[idx] = ci * inv_denom;
+  }
+}
+
+/* Remove DC mean in-place on interleaved c32 I/Q samples (length 2*n). */
+EXPORT("remove_dc_c32")
+void remove_dc_c32(float *iq, int n) {
+  if (n <= 0) return;
+  float si = 0.0f, sq = 0.0f;
+  for (int k = 0; k < n; ++k) {
+    si += iq[2 * k];
+    sq += iq[2 * k + 1];
+  }
+  const float inv_n = 1.0f / (float)n;
+  const float mi = si * inv_n, mq = sq * inv_n;
+  const v128_t vmean = wasm_f32x4_make(mi, mq, mi, mq);
+  int k = 0;
+  for (; k + 2 <= n; k += 2) {
+    wasm_v128_store(iq + 2 * k, wasm_f32x4_sub(wasm_v128_load(iq + 2 * k), vmean));
+  }
+  for (; k < n; ++k) {
+    iq[2 * k]     -= mi;
+    iq[2 * k + 1] -= mq;
+  }
+}
+
+/* 2x2 MIMO SIMD128 complex beamformer / null steerer:
+ *   out[k] = norm * (ch0[k] + (w_re + j*w_im) * ch1[k])
+ * Works on interleaved c32 arrays (length 2*n). */
+EXPORT("mimo_beamform_c32")
+void mimo_beamform_c32(const float *ch0, const float *ch1, float *out, int n,
+                       float w_re, float w_im, float norm) {
+  const v128_t vwre  = wasm_f32x4_splat(w_re);
+  const v128_t vwim  = wasm_f32x4_make(-w_im, w_im, -w_im, w_im);
+  const v128_t vnorm = wasm_f32x4_splat(norm);
+  int k = 0;
+  for (; k + 2 <= n; k += 2) {
+    const v128_t x0 = wasm_v128_load(ch0 + 2 * k);           /* [r0, i0, r1, i1] */
+    const v128_t x1 = wasm_v128_load(ch1 + 2 * k);           /* [a0, b0, a1, b1] */
+    const v128_t x1_sw = wasm_i32x4_shuffle(x1, x1, 1, 0, 3, 2); /* [b0, a0, b1, a1] */
+    const v128_t wx = wasm_f32x4_add(wasm_f32x4_mul(x1, vwre), wasm_f32x4_mul(x1_sw, vwim));
+    wasm_v128_store(out + 2 * k, wasm_f32x4_mul(wasm_f32x4_add(x0, wx), vnorm));
+  }
+  for (; k < n; ++k) {
+    const float a = ch1[2 * k], b = ch1[2 * k + 1];
+    out[2 * k]     = (ch0[2 * k]     + a * w_re - b * w_im) * norm;
+    out[2 * k + 1] = (ch0[2 * k + 1] + a * w_im + b * w_re) * norm;
+  }
+}
+
+/* 2x2 MIMO per-bin cross-spectrum accumulator (Hann-windowed DIF FFT on ch0 & ch1):
+ *   p0_acc[k]  += |X0[k]|^2
+ *   p1_acc[k]  += |X1[k]|^2
+ *   xre_acc[k] += Re(X0[k] * conj(X1[k]))
+ *   xim_acc[k] += Im(X0[k] * conj(X1[k]))
+ * Output bins are in bit-reversed order (unscrambled via JS shift-bitrev perm). */
+EXPORT("mimo_xspec_accum")
+void mimo_xspec_accum(const float *ch0, const float *ch1, const float *win,
+                      float *re0, float *im0, float *re1, float *im1,
+                      const float *tw, int n,
+                      float *p0_acc, float *p1_acc, float *xre_acc, float *xim_acc) {
+  for (int i = 0; i < n; i += 4) {
+    const v128_t w = wasm_v128_load(win + i);
+    const v128_t a0 = wasm_v128_load(ch0 + 2 * i), b0 = wasm_v128_load(ch0 + 2 * i + 4);
+    const v128_t a1 = wasm_v128_load(ch1 + 2 * i), b1 = wasm_v128_load(ch1 + 2 * i + 4);
+    wasm_v128_store(re0 + i, wasm_f32x4_mul(wasm_i32x4_shuffle(a0, b0, 0, 2, 4, 6), w));
+    wasm_v128_store(im0 + i, wasm_f32x4_mul(wasm_i32x4_shuffle(a0, b0, 1, 3, 5, 7), w));
+    wasm_v128_store(re1 + i, wasm_f32x4_mul(wasm_i32x4_shuffle(a1, b1, 0, 2, 4, 6), w));
+    wasm_v128_store(im1 + i, wasm_f32x4_mul(wasm_i32x4_shuffle(a1, b1, 1, 3, 5, 7), w));
+  }
+  transform_core(re0, im0, tw, n);
+  transform_core(re1, im1, tw, n);
+  for (int i = 0; i < n; i += 4) {
+    const v128_t r0 = wasm_v128_load(re0 + i), i0 = wasm_v128_load(im0 + i);
+    const v128_t r1 = wasm_v128_load(re1 + i), i1 = wasm_v128_load(im1 + i);
+    const v128_t p0 = wasm_f32x4_add(wasm_f32x4_mul(r0, r0), wasm_f32x4_mul(i0, i0));
+    const v128_t p1 = wasm_f32x4_add(wasm_f32x4_mul(r1, r1), wasm_f32x4_mul(i1, i1));
+    const v128_t xr = wasm_f32x4_add(wasm_f32x4_mul(r0, r1), wasm_f32x4_mul(i0, i1));
+    const v128_t xi = wasm_f32x4_sub(wasm_f32x4_mul(i0, r1), wasm_f32x4_mul(r0, i1));
+    wasm_v128_store(p0_acc + i,  wasm_f32x4_add(wasm_v128_load(p0_acc + i),  p0));
+    wasm_v128_store(p1_acc + i,  wasm_f32x4_add(wasm_v128_load(p1_acc + i),  p1));
+    wasm_v128_store(xre_acc + i, wasm_f32x4_add(wasm_v128_load(xre_acc + i), xr));
+    wasm_v128_store(xim_acc + i, wasm_f32x4_add(wasm_v128_load(xim_acc + i), xi));
   }
 }

@@ -166,6 +166,8 @@ struct server_ctx {
     double           stat_mb_s;
     uint64_t         stat_drops;
     uint64_t         stat_actual_freq_hz;
+    uint64_t         stat_hw_freq_hz;
+    int64_t          stat_nco_hz;
     uint32_t         stat_actual_bw_hz;
     uint32_t         stat_actual_rate_hz;
 
@@ -252,7 +254,8 @@ static const char *scan_band_name(scan_band_t b) {
 static void broadcast_status(struct server_ctx *s) {
     struct radio_cfg c;
     double bs, mbs;
-    uint64_t drops, af;
+    uint64_t drops, af, hwf;
+    int64_t nco_hz;
     uint32_t abw, arate;
     pthread_mutex_lock(&s->cfg_mtx);
     c = s->cfg;
@@ -260,6 +263,8 @@ static void broadcast_status(struct server_ctx *s) {
     mbs = s->stat_mb_s;
     drops = s->stat_drops;
     af = s->stat_actual_freq_hz ? s->stat_actual_freq_hz : c.freq_hz;
+    hwf = s->stat_hw_freq_hz ? s->stat_hw_freq_hz : af;
+    nco_hz = s->stat_nco_hz;
     abw = s->stat_actual_bw_hz ? s->stat_actual_bw_hz : c.bw_hz;
     arate = s->stat_actual_rate_hz ? s->stat_actual_rate_hz : c.rate_hz;
     pthread_mutex_unlock(&s->cfg_mtx);
@@ -269,7 +274,7 @@ static void broadcast_status(struct server_ctx *s) {
         json, sizeof(json),
         "{\"type\":\"status\",\"demo\":%s,\"mode\":\"%s\",\"scan_band\":\"%s\","
         "\"mimo\":%s,\"paused\":%s,\"fmt\":\"%s\","
-        "\"freq_mhz\":%.3f,\"bw_mhz\":%.1f,\"rate_msps\":%.1f,"
+        "\"freq_mhz\":%.3f,\"hw_freq_mhz\":%.3f,\"nco_khz\":%.2f,\"bw_mhz\":%.1f,\"rate_msps\":%.1f,"
         "\"agc\":[%s,%s],\"gain\":[[%u,%u,%u],[%u,%u,%u]],"
         "\"stats\":{\"bursts_s\":%.1f,\"mb_s\":%.2f,\"drops\":%llu}}",
         s->demo ? "true" : "false",
@@ -279,6 +284,8 @@ static void broadcast_status(struct server_ctx *s) {
         c.paused ? "true" : "false",
         (c.fmt == A9000_FMT_CS8) ? "cs8" : "cs16",
         (double)af / 1e6,
+        (double)hwf / 1e6,
+        (double)nco_hz / 1e3,
         (double)abw / 1e6,
         (double)arate / 1e6,
         c.agc[0] ? "true" : "false",
@@ -341,8 +348,7 @@ struct scan_hop_spec {
 };
 
 static const struct scan_hop_spec kHops2G[] = {
-    {2422, 40, 80, 2402.0, 2442.0},
-    {2462, 40, 80, 2442.0, 2484.0},
+    {2442, 80, 80, 2402.0, 2482.0},
 };
 static const struct scan_hop_spec kHops5G[] = {
     {5250, 160, 160, 5170.0, 5330.0},
@@ -402,19 +408,19 @@ static void run_panoramic_sweep(struct server_ctx *s, scan_band_t band, uint32_t
     size_t nhops = 0;
 
     if (band == SCAN_2G) {
-        start_mhz = 2402.0; end_mhz = 2484.0;
-        for (size_t i = 0; i < 2; ++i) hops[nhops++] = &kHops2G[i];
+        start_mhz = 2402.0; end_mhz = 2482.0;
+        for (size_t i = 0; i < sizeof(kHops2G) / sizeof(kHops2G[0]); ++i) hops[nhops++] = &kHops2G[i];
     } else if (band == SCAN_5G) {
         start_mhz = 5170.0; end_mhz = 5895.0;
-        for (size_t i = 0; i < 4; ++i) hops[nhops++] = &kHops5G[i];
+        for (size_t i = 0; i < sizeof(kHops5G) / sizeof(kHops5G[0]); ++i) hops[nhops++] = &kHops5G[i];
     } else if (band == SCAN_6G) {
         start_mhz = 5945.0; end_mhz = 7065.0;
-        for (size_t i = 0; i < 7; ++i) hops[nhops++] = &kHops6G[i];
+        for (size_t i = 0; i < sizeof(kHops6G) / sizeof(kHops6G[0]); ++i) hops[nhops++] = &kHops6G[i];
     } else {
         start_mhz = 2402.0; end_mhz = 7065.0;
-        for (size_t i = 0; i < 2; ++i) hops[nhops++] = &kHops2G[i];
-        for (size_t i = 0; i < 4; ++i) hops[nhops++] = &kHops5G[i];
-        for (size_t i = 0; i < 7; ++i) hops[nhops++] = &kHops6G[i];
+        for (size_t i = 0; i < sizeof(kHops2G) / sizeof(kHops2G[0]); ++i) hops[nhops++] = &kHops2G[i];
+        for (size_t i = 0; i < sizeof(kHops5G) / sizeof(kHops5G[0]); ++i) hops[nhops++] = &kHops5G[i];
+        for (size_t i = 0; i < sizeof(kHops6G) / sizeof(kHops6G[0]); ++i) hops[nhops++] = &kHops6G[i];
     }
 
     const uint32_t NBINS = 1024u;
@@ -695,16 +701,25 @@ static void *radio_worker(void *arg) {
             if (applied_gen != c.gen) {
                 applied_gen = c.gen;
                 uint8_t b = 0, cc = 0, ce = 0, bwc = 0, sco = 0;
+                uint64_t hw_lo = c.freq_hz;
                 uint64_t af = c.freq_hz;
+                int64_t nco = 0;
                 uint32_t abw = c.bw_hz;
-                if (a9000_freq_to_chan(c.freq_hz, c.bw_hz, &b, &cc, &ce, &bwc, &sco, &af) == A9000_OK) {
+                if (a9000_freq_to_chan(c.freq_hz, c.bw_hz, &b, &cc, &ce, &bwc, &sco, &hw_lo) == A9000_OK) {
                     if (bwc == 2u)      abw = 160000000u;
                     else if (bwc == 1u) abw = 80000000u;
                     else if (sco != 0u) abw = 40000000u;
                     else                abw = 20000000u;
+                    nco = (int64_t)c.freq_hz - (int64_t)hw_lo;
+                    int64_t max_nco = (int64_t)(abw / 2u);
+                    if (nco > max_nco) nco = max_nco;
+                    if (nco < -max_nco) nco = -max_nco;
+                    af = (uint64_t)((int64_t)hw_lo + nco);
                 }
                 pthread_mutex_lock(&s->cfg_mtx);
                 s->stat_actual_freq_hz = af;
+                s->stat_hw_freq_hz = hw_lo;
+                s->stat_nco_hz = nco;
                 s->stat_actual_bw_hz = abw;
                 s->stat_actual_rate_hz = c.rate_hz;
                 s->stat_bursts_s = 40.0;
@@ -746,6 +761,8 @@ static void *radio_worker(void *arg) {
             }
             pthread_mutex_lock(&s->cfg_mtx);
             s->stat_actual_freq_hz = actual_f;
+            s->stat_hw_freq_hz = a9000_get_hw_frequency(s->dev);
+            s->stat_nco_hz = a9000_get_nco_offset(s->dev);
             s->stat_actual_bw_hz = a9000_get_bandwidth(s->dev);
             s->stat_actual_rate_hz = a9000_get_sample_rate(s->dev);
             pthread_mutex_unlock(&s->cfg_mtx);
@@ -830,7 +847,7 @@ static void handle_ws_command(struct server_ctx *s, const char *msg) {
 
     if (strcmp(cmd, "tune") == 0) {
         double v = 0;
-        if (json_find_double(msg, "freq_mhz", &v) && v >= 2400.0 && v <= 7125.0) {
+        if (json_find_double(msg, "freq_mhz", &v) && v >= 2380.0 && v <= 7175.0) {
             s->cfg.freq_hz = (uint64_t)llround(v * 1e6);
             s->cfg.scan_band = SCAN_OFF;
             changed = true;

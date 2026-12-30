@@ -2,6 +2,29 @@
 
 All notable changes to **a9000-sdr** are documented in this file.
 
+## [0.3.0] — 2026-12-29
+
+### Added
+- **Real-Time 2×2 MIMO Phased-Array Beamformer & Cross-Spectrum Phase (`a9000_dsp.c` / `a9000_web`):**
+  - Added WASM-SIMD128 `mimo_beamform_c32` and `mimo_xspec_accum` kernels (7.5 KiB compiled WASM) plus `computeBeamform()` and `computeCrossSpectrum()` in `gui/web/dsp.js`.
+  - Added interactive **Beamform** view in `a9000_web` with `Δθ` (`-180°..+180°`) and `|w|` (`0.0..2.0`) steering sliders, one-click **`Auto-Peak`** (`+3.0 dB` coherent combining), **`Auto-Null`** (`>45 dB` jammer/interferer cancellation), **`Cal 0°`** boresight phase calibration, live green steering vector on the SVG compass, Steered-vs-WF0 spectrum & waterfall, and per-bin **Cross-Spectrum Phase `∠S₀₁(f)` + Coherence `γ²(f)`** display.
+- **Native SigMF 1.2 Recording (`a9000_rx -m` & `a9000_web` `Rec`):**
+  - Added `-m` SigMF 1.2 output mode to `a9000_rx` writing paired `.sigmf-data` and `.sigmf-meta` JSON files (`core:version 1.2.0`, `core:datatype`, `core:sample_rate`, `core:num_channels`, `core:frequency`, `core:datetime`, and `a9000:*` hardware metadata; automatically sample-interleaves `WF0`/`WF1` in `-M` 2×2 MIMO mode).
+  - Added one-click **`Rec`** button in `a9000_web` to record up to 64 MiB of live SISO or 2-channel interleaved MIMO IQ directly in the browser and download paired `.sigmf-data` + `.sigmf-meta` files.
+- **Lab-Grade Spectrum Analyzer UX & Single-Hop 2.4 GHz Panoramic Scan:**
+  - Added WASM-SIMD128 `remove_dc_c32` (`>40 dB` DC spike notch) toggled via the **`DC`** toolbar button.
+  - Added interactive hover & click **delta-marker cursor HUD** (`f`, `dBFS`, `Peak`, `M1 Δf / ΔP`, and integrated band power) plus a live **channel occupancy strip** across Wi-Fi/BLE/UNII channels.
+  - Upgraded `kHops2G` in `a9000_scan` and `a9000_web` from two 40 MHz hops to a single native **80 MHz Full-ISM hop** (`2442 MHz`, `2402–2482 MHz`, ~2× faster 2.4 GHz sweeps).
+- **Hybrid Hardware LO + Phase-Coherent Digital NCO Tuning (1 Hz Continuous Resolution):**
+  - Added `a9000_nco_mix()`, `a9000_get_hw_frequency()`, and `a9000_get_nco_offset()` to `liba9000sdr`, unlocking continuous 1 Hz tuning across **`2380–2516 MHz`** (including BLE Advertising Ch 37/38/39 and sub-MHz channels) and **`5120–7175 MHz`** while preserving 2×2 MIMO phase coherence (`0.000°` relative phase error).
+  - Updated `a9000_web` (`step="0.5"`, `LO ± NCO` status readout) and documented A-die fractional-N synthesizer (`RF[0x0941]`) recon findings in `docs/architecture.md`.
+- **SoapySDR 0.8 Polish & GNU Radio / Python Examples (`examples/`):**
+  - Added band-aware `listBandwidths()`/`getBandwidthRange()`, software DC offset removal (`hasDCOffsetMode`/`setDCOffsetMode`), monotonic burst timestamps (`hasHardwareTime`/`getHardwareTime` + `SOAPY_SDR_HAS_TIME`), and updated continuous frequency ranges in `SoapyA9000SDR.cpp`.
+  - Added ready-to-run [`examples/soapy_mimo_beamform.py`](examples/soapy_mimo_beamform.py), [`examples/gnuradio_a9000_siso.grc`](examples/gnuradio_a9000_siso.grc), and [`examples/gnuradio_a9000_mimo_null.grc`](examples/gnuradio_a9000_mimo_null.grc).
+
+### Fixed
+- Fixed Firefox dark-mode stale grey rendering on `WF1` manual gain inputs (`color-scheme: dark`, `.is-agc` opacity styling, always-clickable gain controls) and added RF dirty-tracking in `a9000_web.c` to skip full PLL retunes when only gain or AGC changes.
+
 ## [0.2.1] — 2026-12-29
 
 ### Added

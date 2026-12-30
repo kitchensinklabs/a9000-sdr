@@ -117,6 +117,20 @@ static void test_freq_to_chan(void) {
                              &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
     CHECK(band == 3 && ctrl == 1 && cent == 3 && bwc == 0 && sco == 1 && actual == 5965000000ull);
 
+    /* Extended passband hybrid-tuning bounds: 2380..2516, 5120..5924, 5925..7175 MHz */
+    CHECK(a9000_freq_to_chan(2380000000ull, 80000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 1 && ctrl == 1 && cent == 1 && bwc == 1 && actual == 2412000000ull);
+    CHECK(a9000_freq_to_chan(2516000000ull, 80000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 1 && ctrl == 14 && cent == 14 && bwc == 1 && actual == 2484000000ull);
+    CHECK(a9000_freq_to_chan(5910000000ull, 160000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 2 && bwc == 2);
+    CHECK(a9000_freq_to_chan(7175000000ull, 160000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 3 && bwc == 2);
+
     /* Out-of-band rejected */
     CHECK(a9000_freq_to_chan(915000000ull, 20000000u,
                              &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_ERR_INVALID);
@@ -390,6 +404,50 @@ static void test_decode_cs8_mimo(void) {
     }
 }
 
+static void test_nco_mix(void) {
+    /* Generate a complex tone at +10 MHz on fs=80 MSps (N=1024 -> bin +128)
+     * and mix with offset_hz=+10 MHz -> tone must move cleanly to DC (0 Hz)! */
+    const size_t N = 1024;
+    const double fs = 80e6;
+    const double f_tone = 10e6;
+    float cf0[2048], cf1[2048];
+    int16_t cs16[2048];
+    int8_t cs8[2048];
+    const double mimo_phase = 0.75; /* ~43 deg fixed relative phase between WF0 and WF1 */
+    for (size_t n = 0; n < N; ++n) {
+        double ph = 2.0 * 3.14159265358979323846 * f_tone * (double)n / fs;
+        cf0[2*n]     = (float)(0.8 * cos(ph));
+        cf0[2*n + 1] = (float)(0.8 * sin(ph));
+        cf1[2*n]     = (float)(0.8 * cos(ph - mimo_phase));
+        cf1[2*n + 1] = (float)(0.8 * sin(ph - mimo_phase));
+        cs16[2*n]     = (int16_t)lrint(20000.0 * cos(ph));
+        cs16[2*n + 1] = (int16_t)lrint(20000.0 * sin(ph));
+        cs8[2*n]      = (int8_t)lrint(100.0 * cos(ph));
+        cs8[2*n + 1]  = (int8_t)lrint(100.0 * sin(ph));
+    }
+
+    a9000_nco_mix(cf0, N, A9000_FMT_CF32, f_tone, fs);
+    a9000_nco_mix(cf1, N, A9000_FMT_CF32, f_tone, fs);
+    a9000_nco_mix(cs16, N, A9000_FMT_CS16, f_tone, fs);
+    a9000_nco_mix(cs8, N, A9000_FMT_CS8, f_tone, fs);
+
+    double mr0 = 0, mi0 = 0, s16r = 0, s16i = 0, s8r = 0, s8i = 0;
+    double xr = 0, xi = 0;
+    for (size_t n = 0; n < N; ++n) {
+        mr0 += cf0[2*n]; mi0 += cf0[2*n + 1];
+        s16r += cs16[2*n]; s16i += cs16[2*n + 1];
+        s8r += cs8[2*n]; s8i += cs8[2*n + 1];
+        /* Cross-correlation z0 * conj(z1) must preserve exact mimo_phase! */
+        xr += (double)cf0[2*n] * cf1[2*n] + (double)cf0[2*n+1] * cf1[2*n+1];
+        xi += (double)cf0[2*n+1] * cf1[2*n] - (double)cf0[2*n] * cf1[2*n+1];
+    }
+    CHECK(fabs(mr0 / N - 0.8) < 1e-4 && fabs(mi0 / N) < 1e-4);
+    CHECK(fabs(s16r / N - 20000.0) < 2.0 && fabs(s16i / N) < 2.0);
+    CHECK(fabs(s8r / N - 100.0) < 1.0 && fabs(s8i / N) < 1.0);
+    double measured_phase = atan2(xi, xr);
+    CHECK(fabs(measured_phase - mimo_phase) < 1e-4);
+}
+
 int main(void) {
     test_freq_to_chan();
     test_api_guards_and_timing();
@@ -397,6 +455,7 @@ int main(void) {
     test_decode_cs8();
     test_decode_raw14_mimo();
     test_decode_cs8_mimo();
-    printf("All liba9000sdr unit tests passed (SISO + 2x2 MIMO + API guards).\n");
+    test_nco_mix();
+    printf("All liba9000sdr unit tests passed (SISO + 2x2 MIMO + Hybrid NCO + API guards).\n");
     return 0;
 }

@@ -46,6 +46,8 @@ struct rx_ctx {
     a9000_format_t  fmt;
     a9000_rx_mode_t rx_mode;
     bool            use_cs8;
+    int64_t         nco_offset_hz;
+    uint32_t        sample_rate_hz;
     uint32_t        target_bursts;
     a9000_rx_cb_t   cb;
     void           *user_data;
@@ -107,11 +109,22 @@ static void LIBUSB_CALL on_urb(struct libusb_transfer *x) {
                         } else if (!meta.is_cs8 && plen >= 16432u) {
                             a9000_decode_burst_raw14_mimo(p + 48, meta.wr_ptr, c->fmt, ch0, ch1);
                         }
+                        if (c->nco_offset_hz != 0 && c->sample_rate_hz > 0u) {
+                            /* Apply identical NCO phasor to both chains to preserve 2x2 MIMO phase coherence */
+                            a9000_nco_mix(ch0, n_per_ch, c->fmt,
+                                          (double)c->nco_offset_hz, (double)c->sample_rate_hz);
+                            a9000_nco_mix(ch1, n_per_ch, c->fmt,
+                                          (double)c->nco_offset_hz, (double)c->sample_rate_hz);
+                        }
                     } else {
                         if (meta.is_cs8 && plen >= 8240u) {
                             a9000_decode_burst_cs8(p + 48, meta.wr_ptr, c->fmt, c->decode_buf);
                         } else if (!meta.is_cs8 && plen >= 16432u) {
                             a9000_decode_burst_raw14(p + 48, meta.wr_ptr, c->fmt, c->decode_buf);
+                        }
+                        if (c->nco_offset_hz != 0 && c->sample_rate_hz > 0u) {
+                            a9000_nco_mix(c->decode_buf, n_per_ch, c->fmt,
+                                          (double)c->nco_offset_hz, (double)c->sample_rate_hz);
                         }
                     }
                     if (c->cb(c->decode_buf, n_per_ch, &meta, c->user_data) != 0) {
@@ -183,6 +196,8 @@ int a9000_stream_rx(a9000_dev_t *d, a9000_format_t fmt, uint32_t num_bursts,
     c->fmt = fmt;
     c->rx_mode = d->rx_mode;
     c->use_cs8 = use_cs8;
+    c->nco_offset_hz = d->nco_offset_hz;
+    c->sample_rate_hz = d->sample_rate_hz;
     c->target_bursts = num_bursts;
     c->cb = cb;
     c->user_data = user_data;

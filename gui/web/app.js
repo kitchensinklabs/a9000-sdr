@@ -64,9 +64,14 @@ const ui = {
   fftSel: $('fftSel'),
   mimoBtn: $('mimoBtn'),
   holdBtn: $('holdBtn'),
+  dcBtn: $('dcBtn'),
   resetHoldBtn: $('resetHoldBtn'),
   pauseBtn: $('pauseBtn'),
+  recBtn: $('recBtn'),
   snapBtn: $('snapBtn'),
+  plots: $('plots'),
+  cursorHud: $('cursorHud'),
+  occStrip: $('occStrip'),
   gainCh0: $('gainCh0'),
   gainCh1: $('gainCh1'),
   agc0: $('agc0'), lna0: $('lna0'), lpf0: $('lpf0'), dig0: $('dig0'),
@@ -75,6 +80,7 @@ const ui = {
   dbMin: $('dbMin'), dbMinVal: $('dbMinVal'),
   dbMax: $('dbMax'), dbMaxVal: $('dbMaxVal'),
   mimoPanel: $('mimoPanel'),
+  steerNeedle: $('steerNeedle'),
   phaseNeedle: $('phaseNeedle'),
   phaseDot: $('phaseDot'),
   mRho: $('mRho'),
@@ -83,6 +89,14 @@ const ui = {
   mRms1: $('mRms1'),
   mIso: $('mIso'),
   lagBars: $('lagBars'),
+  beamToggleBtn: $('beamToggleBtn'),
+  steerDeg: $('steerDeg'), steerDegVal: $('steerDegVal'),
+  steerAmp: $('steerAmp'), steerAmpVal: $('steerAmpVal'),
+  autoPeakBtn: $('autoPeakBtn'),
+  autoNullBtn: $('autoNullBtn'),
+  calPhaseBtn: $('calPhaseBtn'),
+  resetCalBtn: $('resetCalBtn'),
+  calNote: $('calNote'),
   isoCh1Loud: $('isoCh1Loud'),
   isoCh0Loud: $('isoCh0Loud'),
   isoBothAgc: $('isoBothAgc'),
@@ -95,16 +109,37 @@ const ui = {
 const state = {
   layout: '',
   mimo: false,
+  beamView: false,
+  steerDeg: 0,
+  steerAmp: 1.0,
+  calPhaseDeg: 0,
+  lastRawPhaseDeg: 0,
+  lastRms0: 0,
+  lastRms1: 0,
   scanBand: 'off',
   paused: false,
   showPeakHold: true,
+  dcNotch: false,
   dbMin: -105,
   dbMax: -15,
   colormap: 'signal',
   fftSize: 1024,
   lastDspUs: 0,
   lagCols: [],
+  lastStatus: null,
+  lastSpec: null,    // { db: Float32Array, startHz, stepHz }
+  cursorFrac: null,  // [0..1] X fraction while hovering spectrum
+  marker1: null,     // { freqHz, db }
+  occEma: new Map(), // channel marker id -> [0..1] occupancy EMA
+  rec: null,         // active SigMF recording session
 };
+
+function wrap180(deg) {
+  let d = deg;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  return d;
+}
 
 // Build 13 lag-bar columns (-6 .. +6)
 for (let lag = -6; lag <= 6; lag++) {
@@ -250,6 +285,43 @@ function applyLayout(kind) {
         params: { autoScale: true, scale: 0.5, pointSize: 2.5, color: '#f72585', alpha: 0.45 },
       },
     );
+  } else if (kind === 'mimo_beam') {
+    cmds.push(
+      { op: 'setLayout', columns: 2 },
+      {
+        op: 'addView', id: 'spec', type: 'line', channel: 'spec_beam', colSpan: 2, rowSpan: 2,
+        title: '2×2 MIMO Steered Beam vs WF0 Ref',
+        params: {
+          yAuto: false, yMin, yMax,
+          color: '#4cc9f0', color2: '#80ed99', lineWidth: 1.7,
+          label: 'WF0 Ref', label2: 'Beam',
+        },
+      },
+      {
+        op: 'addView', id: 'fall0', type: 'waterfall', channel: 'fall_beam', colSpan: 1, rowSpan: 2,
+        title: 'Steered Beam Waterfall',
+        params: { min: yMin, max: yMax, rows: 256, colormap: cm },
+      },
+      {
+        op: 'addView', id: 'xspec', type: 'line', channel: 'xspec_phase', colSpan: 1, rowSpan: 2,
+        title: 'Cross-Spectrum Phase ∠S₀₁(f) [°] & Coherence γ²',
+        params: {
+          yAuto: false, yMin: -180, yMax: 180,
+          color: '#f72585', color2: '#f7b731', lineWidth: 1.3,
+          label: '∠S₀₁°', label2: 'γ²×180',
+        },
+      },
+      {
+        op: 'addView', id: 'const0', type: 'scatter', channel: 'iq_ch0', colSpan: 1, rowSpan: 1,
+        title: 'WF0 Constellation',
+        params: { autoScale: true, scale: 0.5, pointSize: 2.5, color: '#4cc9f0', alpha: 0.45 },
+      },
+      {
+        op: 'addView', id: 'const1', type: 'scatter', channel: 'iq_beam', colSpan: 1, rowSpan: 1,
+        title: 'Steered Beam Constellation',
+        params: { autoScale: true, scale: 0.5, pointSize: 2.5, color: '#80ed99', alpha: 0.45 },
+      },
+    );
   } else {
     cmds.push(
       { op: 'setLayout', columns: 1 },
@@ -285,17 +357,39 @@ function updateDisplayRange() {
   if (cmds.length) workspace.apply(cmds);
 }
 
+function updateSteerVisuals() {
+  ui.steerDeg.value = String(Math.round(state.steerDeg));
+  ui.steerDegVal.textContent = `${state.steerDeg >= 0 ? '+' : ''}${Math.round(state.steerDeg)}°`;
+  ui.steerAmp.value = state.steerAmp.toFixed(2);
+  ui.steerAmpVal.textContent = state.steerAmp.toFixed(2);
+  ui.calNote.textContent = `Boresight cal: ${state.calPhaseDeg >= 0 ? '+' : ''}${state.calPhaseDeg.toFixed(1)}°`;
+  ui.beamToggleBtn.classList.toggle('active', state.beamView);
+  ui.steerNeedle.classList.toggle('hidden', !state.beamView);
+  if (state.beamView) {
+    const rad = (wrap180(state.steerDeg - state.calPhaseDeg) * Math.PI) / 180;
+    const x = 52 * Math.cos(rad);
+    const y = -52 * Math.sin(rad);
+    ui.steerNeedle.setAttribute('x2', x.toFixed(1));
+    ui.steerNeedle.setAttribute('y2', y.toFixed(1));
+  }
+}
+
 function updateMimoPanel(m) {
+  state.lastRawPhaseDeg = m.phaseDeg;
+  state.lastRms0 = m.rms0;
+  state.lastRms1 = m.rms1;
+  const calPhase = wrap180(m.phaseDeg - state.calPhaseDeg);
+
   ui.mRho.textContent = m.rho0.toFixed(4);
-  ui.mPhase.textContent = `${m.phaseDeg >= 0 ? '+' : ''}${m.phaseDeg.toFixed(1)}°`;
+  ui.mPhase.textContent = `${calPhase >= 0 ? '+' : ''}${calPhase.toFixed(1)}°`;
   const r0db = m.rms0 > 1e-7 ? 20 * Math.log10(m.rms0) : -140;
   const r1db = m.rms1 > 1e-7 ? 20 * Math.log10(m.rms1) : -140;
   ui.mRms0.textContent = `${r0db.toFixed(1)} dBFS`;
   ui.mRms1.textContent = `${r1db.toFixed(1)} dBFS`;
   ui.mIso.textContent = `${m.isoDb >= 0 ? '+' : ''}${m.isoDb.toFixed(1)} dB`;
 
-  // Update SVG phase compass (radius proportional to |rho|, angle = phaseDeg, +Y up -> SVG -Y)
-  const rad = (m.phaseDeg * Math.PI) / 180;
+  // Update SVG phase compass (radius proportional to |rho|, angle = calibrated phaseDeg, +Y up -> SVG -Y)
+  const rad = (calPhase * Math.PI) / 180;
   const len = Math.max(4, Math.min(52, m.rho0 * 52));
   const x = len * Math.cos(rad);
   const y = -len * Math.sin(rad);
@@ -310,6 +404,159 @@ function updateMimoPanel(m) {
     const mag = m.lagMag[offset + i] ?? 0;
     state.lagCols[i].style.height = `${Math.max(3, Math.min(100, mag * 100)).toFixed(0)}%`;
   }
+}
+
+function updateCursorHud() {
+  const sp = state.lastSpec;
+  if (!sp || state.cursorFrac === null) {
+    ui.cursorHud.classList.add('hidden');
+    return;
+  }
+  const n = sp.db.length;
+  const k = Math.max(0, Math.min(n - 1, Math.round(state.cursorFrac * (n - 1))));
+  const fHz = sp.startHz + k * sp.stepHz;
+  const pDb = sp.db[k];
+
+  // Global peak in view
+  let pkK = 0;
+  let pkDb = -999;
+  for (let i = 0; i < n; i++) {
+    if (sp.db[i] > pkDb) { pkDb = sp.db[i]; pkK = i; }
+  }
+  const pkHz = sp.startHz + pkK * sp.stepHz;
+
+  let text = `${(fHz / 1e6).toFixed(2)} MHz · ${pDb.toFixed(1)} dBFS  |  Peak ${(pkHz / 1e6).toFixed(2)} MHz (${pkDb.toFixed(1)} dBFS)`;
+  if (state.marker1) {
+    const dfMhz = (fHz - state.marker1.freqHz) / 1e6;
+    const dpDb = pDb - state.marker1.db;
+    const k1 = Math.max(0, Math.min(n - 1, Math.round((state.marker1.freqHz - sp.startHz) / sp.stepHz)));
+    const a = Math.min(k, k1);
+    const b = Math.max(k, k1);
+    let pLin = 0;
+    for (let i = a; i <= b; i++) pLin += Math.pow(10, sp.db[i] / 10);
+    const bandDb = 10 * Math.log10(pLin + 1e-15);
+    text += `  |  M1 Δf=${dfMhz >= 0 ? '+' : ''}${dfMhz.toFixed(2)} MHz ΔP=${dpDb >= 0 ? '+' : ''}${dpDb.toFixed(1)} dB Band=${bandDb.toFixed(1)} dBFS`;
+  }
+  ui.cursorHud.textContent = text;
+  ui.cursorHud.classList.remove('hidden');
+}
+
+function updateOccupancyStrip(db, startHz, stepHz) {
+  const endHz = startHz + db.length * stepHz;
+  const visible = CHANNEL_MARKERS.filter((m) => m.hi > startHz && m.lo < endHz);
+  if (visible.length === 0) {
+    ui.occStrip.classList.add('hidden');
+    return;
+  }
+  // Estimate noise floor from 20th percentile of spectrum
+  const sorted = Array.from(db).sort((a, b) => a - b);
+  const floorDb = sorted[Math.floor(sorted.length * 0.2)];
+  const threshDb = floorDb + 8.0;
+
+  let html = '<span style="color:var(--text)">Ch Occ:</span>';
+  for (const m of visible) {
+    const k0 = Math.max(0, Math.floor((m.lo - startHz) / stepHz));
+    const k1 = Math.min(db.length - 1, Math.ceil((m.hi - startHz) / stepHz));
+    if (k1 <= k0) continue;
+    let active = 0;
+    for (let k = k0; k <= k1; k++) {
+      if (db[k] > threshDb) active++;
+    }
+    const inst = active / (k1 - k0 + 1);
+    const prev = state.occEma.get(m.id) ?? inst;
+    const ema = 0.2 * inst + 0.8 * prev;
+    state.occEma.set(m.id, ema);
+    const pct = Math.round(ema * 100);
+    html += `<span class="occ-item"><span>${m.label}</span><span class="occ-bar"><span class="occ-fill" style="width:${pct}%"></span></span><span>${pct}%</span></span>`;
+  }
+  ui.occStrip.innerHTML = html;
+  ui.occStrip.classList.remove('hidden');
+}
+
+function recordBurstIfActive(raw0, raw1, numSamples, isCs8, freqHz, rateHz, bwHz) {
+  const rec = state.rec;
+  if (!rec) return;
+  const numCh = raw1 ? 2 : 1;
+  const bps = isCs8 ? 2 : 4;
+  // Lock format on first captured burst
+  if (rec.chunks.length === 0) {
+    rec.numCh = numCh;
+    rec.isCs8 = isCs8;
+    rec.freqHz = freqHz;
+    rec.rateHz = rateHz;
+    rec.bwHz = bwHz;
+    rec.startIso = new Date().toISOString();
+  }
+  if (rec.numCh !== numCh || rec.isCs8 !== isCs8) return;
+
+  let chunk;
+  if (numCh === 1) {
+    chunk = new Uint8Array(raw0);
+  } else {
+    // Interleave Ch0 & Ch1 sample-by-sample per SigMF core:num_channels = 2 spec
+    chunk = new Uint8Array(numSamples * bps * 2);
+    for (let i = 0; i < numSamples; i++) {
+      const sOff = i * bps;
+      const dOff = i * bps * 2;
+      for (let b = 0; b < bps; b++) {
+        chunk[dOff + b] = raw0[sOff + b];
+        chunk[dOff + bps + b] = raw1[sOff + b];
+      }
+    }
+  }
+  rec.chunks.push(chunk);
+  rec.bytes += chunk.byteLength;
+  rec.bursts++;
+  rec.samples += numSamples;
+  ui.recBtn.textContent = `■ ${(rec.bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (rec.bytes >= 64 * 1024 * 1024) stopRecordingAndDownload();
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function stopRecordingAndDownload() {
+  const rec = state.rec;
+  state.rec = null;
+  ui.recBtn.classList.remove('rec-active');
+  ui.recBtn.textContent = 'Rec';
+  if (!rec || rec.chunks.length === 0) return;
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fMhz = Math.round(rec.freqHz / 1e6);
+  const base = `a9000_${fMhz}MHz_${rec.numCh === 2 ? 'mimo2x2' : 'siso'}_${stamp}`;
+  const meta = {
+    global: {
+      'core:datatype': rec.isCs8 ? 'ci8' : 'ci16_le',
+      'core:sample_rate': rec.rateHz,
+      'core:num_channels': rec.numCh,
+      'core:version': '1.2.0',
+      'core:hw': 'Netgear Nighthawk A9000 (MediaTek MT7925U Connac 3)',
+      'core:recorder': 'a9000_web',
+      'core:description': `a9000-sdr ${rec.numCh === 2 ? '2x2 phase-coherent MIMO' : 'SISO'} Mode-1 ICAP burst capture (${rec.bursts} bursts, ${rec.samples} samples/ch)`,
+      'a9000:rf_bandwidth_hz': rec.bwHz,
+      'a9000:burst_count': rec.bursts,
+      'a9000:agc': state.lastStatus?.agc ?? [true, true],
+      'a9000:gain': state.lastStatus?.gain ?? [[3, 4, 6], [3, 4, 6]],
+    },
+    captures: [
+      {
+        'core:sample_start': 0,
+        'core:frequency': rec.freqHz,
+        'core:datetime': rec.startIso,
+      },
+    ],
+    annotations: [],
+  };
+
+  triggerDownload(new Blob(rec.chunks, { type: 'application/octet-stream' }), `${base}.sigmf-data`);
+  triggerDownload(new Blob([JSON.stringify(meta, null, 2) + '\n'], { type: 'application/json' }), `${base}.sigmf-meta`);
 }
 
 function handleBinaryFrame(buf) {
@@ -346,11 +593,16 @@ function handleBinaryFrame(buf) {
       unit: 's',
     };
 
+    const bwHz = dv.getUint32(28, true);
     if (numCh === 1) {
       applyLayout('siso');
-      const sp0 = dsp.computeSpectrum(raw0, numSamples, isCs8, 0, 0.35);
+      recordBurstIfActive(raw0, null, numSamples, isCs8, freqHz, rateHz, bwHz);
+      const sp0 = dsp.computeSpectrum(raw0, numSamples, isCs8, 0, 0.35, state.dcNotch);
       const iq0 = dsp.unpackIQ(raw0, numSamples, isCs8, 512);
       state.lastDspUs = sp0.elapsedUs;
+      state.lastSpec = { db: sp0.avgDb, startHz: freqAxis.start, stepHz: freqAxis.step };
+      updateCursorHud();
+      updateOccupancyStrip(sp0.instantDb, freqAxis.start, freqAxis.step);
 
       if (state.showPeakHold) {
         const dual = new Float32Array(wantFft * 2);
@@ -365,23 +617,52 @@ function handleBinaryFrame(buf) {
       tapSource.emit('fall_ch0', { dtype: 'f32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, sp0.instantDb);
       tapSource.emit('iq_ch0', { dtype: 'c32', vlen: iq0.length >> 1, rate: rateHz, centerFreq: freqHz, unit: '', axis: timeAxis }, iq0);
     } else {
-      applyLayout('mimo');
       const raw1 = new Uint8Array(buf, 32 + chBytes, chBytes);
-      const sp0 = dsp.computeSpectrum(raw0, numSamples, isCs8, 0, 0.35);
-      const sp1 = dsp.computeSpectrum(raw1, numSamples, isCs8, 1, 0.35);
+      recordBurstIfActive(raw0, raw1, numSamples, isCs8, freqHz, rateHz, bwHz);
+      const sp0 = dsp.computeSpectrum(raw0, numSamples, isCs8, 0, 0.35, state.dcNotch);
       const m = dsp.computeMimo(raw0, raw1, numSamples, isCs8, 6);
-      state.lastDspUs = sp0.elapsedUs + sp1.elapsedUs;
 
-      const dual = new Float32Array(wantFft * 2);
-      for (let k = 0; k < wantFft; k++) {
-        dual[2 * k] = sp0.avgDb[k];
-        dual[2 * k + 1] = sp1.avgDb[k];
+      if (state.beamView) {
+        applyLayout('mimo_beam');
+        const bf = dsp.computeBeamform(null, null, numSamples, isCs8, state.steerDeg, state.steerAmp, 0.35, state.dcNotch);
+        const xs = dsp.computeCrossSpectrum(null, null, numSamples, isCs8, state.calPhaseDeg, 0.25);
+        state.lastDspUs = sp0.elapsedUs + bf.elapsedUs + xs.elapsedUs;
+        state.lastSpec = { db: bf.avgDb, startHz: freqAxis.start, stepHz: freqAxis.step };
+        updateCursorHud();
+        updateOccupancyStrip(bf.instantDb, freqAxis.start, freqAxis.step);
+
+        const dual = new Float32Array(wantFft * 2);
+        const xdual = new Float32Array(wantFft * 2);
+        for (let k = 0; k < wantFft; k++) {
+          dual[2 * k] = sp0.avgDb[k];
+          dual[2 * k + 1] = bf.avgDb[k];
+          xdual[2 * k] = xs.coherence[k] > 0.08 ? xs.phaseDeg[k] : 0.0;
+          xdual[2 * k + 1] = xs.coherence[k] * 180.0;
+        }
+        tapSource.emit('spec_beam', { dtype: 'c32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, dual);
+        tapSource.emit('fall_beam', { dtype: 'f32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, bf.instantDb);
+        tapSource.emit('xspec_phase', { dtype: 'c32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: '°', axis: freqAxis }, xdual);
+        tapSource.emit('iq_ch0', { dtype: 'c32', vlen: m.iq0.length >> 1, rate: rateHz, centerFreq: freqHz, unit: '', axis: timeAxis }, m.iq0);
+        tapSource.emit('iq_beam', { dtype: 'c32', vlen: bf.iqBeam.length >> 1, rate: rateHz, centerFreq: freqHz, unit: '', axis: timeAxis }, bf.iqBeam);
+      } else {
+        applyLayout('mimo');
+        const sp1 = dsp.computeSpectrum(raw1, numSamples, isCs8, 1, 0.35, state.dcNotch);
+        state.lastDspUs = sp0.elapsedUs + sp1.elapsedUs;
+        state.lastSpec = { db: sp0.avgDb, startHz: freqAxis.start, stepHz: freqAxis.step };
+        updateCursorHud();
+        updateOccupancyStrip(sp0.instantDb, freqAxis.start, freqAxis.step);
+
+        const dual = new Float32Array(wantFft * 2);
+        for (let k = 0; k < wantFft; k++) {
+          dual[2 * k] = sp0.avgDb[k];
+          dual[2 * k + 1] = sp1.avgDb[k];
+        }
+        tapSource.emit('spec_mimo', { dtype: 'c32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, dual);
+        tapSource.emit('fall_ch0', { dtype: 'f32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, sp0.instantDb);
+        tapSource.emit('fall_ch1', { dtype: 'f32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, sp1.instantDb);
+        tapSource.emit('iq_ch0', { dtype: 'c32', vlen: m.iq0.length >> 1, rate: rateHz, centerFreq: freqHz, unit: '', axis: timeAxis }, m.iq0);
+        tapSource.emit('iq_ch1', { dtype: 'c32', vlen: m.iq1.length >> 1, rate: rateHz, centerFreq: freqHz, unit: '', axis: timeAxis }, m.iq1);
       }
-      tapSource.emit('spec_mimo', { dtype: 'c32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, dual);
-      tapSource.emit('fall_ch0', { dtype: 'f32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, sp0.instantDb);
-      tapSource.emit('fall_ch1', { dtype: 'f32', vlen: wantFft, rate: 40, centerFreq: freqHz, unit: 'dBFS', axis: freqAxis }, sp1.instantDb);
-      tapSource.emit('iq_ch0', { dtype: 'c32', vlen: m.iq0.length >> 1, rate: rateHz, centerFreq: freqHz, unit: '', axis: timeAxis }, m.iq0);
-      tapSource.emit('iq_ch1', { dtype: 'c32', vlen: m.iq1.length >> 1, rate: rateHz, centerFreq: freqHz, unit: '', axis: timeAxis }, m.iq1);
       updateMimoPanel(m);
     }
   } else if (msgType === MSG_SCAN_FRAME) {
@@ -395,12 +676,16 @@ function handleBinaryFrame(buf) {
     const avg = new Float32Array(nbins);
     for (let i = 0; i < nbins; i++) avg[i] = c32[2 * i];
     const axis = { kind: 'frequency', start: startHz, step: stepHz, unit: 'Hz' };
+    state.lastSpec = { db: avg, startHz, stepHz };
+    updateCursorHud();
+    ui.occStrip.classList.add('hidden');
     tapSource.emit('scan_spec', { dtype: 'c32', vlen: nbins, rate: 2, unit: 'dBFS', axis }, c32);
     tapSource.emit('scan_fall', { dtype: 'f32', vlen: nbins, rate: 2, unit: 'dBFS', axis }, avg);
   }
 }
 
 function handleStatus(st) {
+  state.lastStatus = st;
   state.mimo = !!st.mimo;
   state.scanBand = st.scan_band || 'off';
   state.paused = !!st.paused;
@@ -410,7 +695,10 @@ function handleStatus(st) {
   ui.hwBadge.className = `badge ${st.demo ? 'demo' : 'live'}`;
 
   ui.modeSel.value = st.mode === 'scan' ? st.scan_band : 'live';
-  if (document.activeElement !== ui.freqInput) ui.freqInput.value = String(Math.round(st.freq_mhz));
+  if (document.activeElement !== ui.freqInput) {
+    const rounded = Math.round(st.freq_mhz * 1000) / 1000;
+    ui.freqInput.value = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(3).replace(/0+$/, '');
+  }
   syncBwOptions(st.freq_mhz, Math.round(st.bw_mhz));
   syncRateOptions(state.mimo, Math.round(st.rate_msps));
   ui.fmtSel.value = st.fmt || 'cs16';
@@ -436,9 +724,12 @@ function handleStatus(st) {
     if (document.activeElement !== ui.dig1) ui.dig1.value = String(st.gain[1][2]);
   }
 
+  const ncoTag = (st.nco_khz && Math.abs(st.nco_khz) >= 0.5)
+    ? ` (LO ${st.hw_freq_mhz.toFixed(0)} ${st.nco_khz >= 0 ? '+' : ''}${(st.nco_khz / 1000).toFixed(2)}M)`
+    : '';
   const modeStr = st.mode === 'scan'
     ? `Panoramic ${st.scan_band.toUpperCase()}`
-    : `${st.freq_mhz.toFixed(1)} MHz · BW ${st.bw_mhz.toFixed(0)} MHz · ${st.rate_msps.toFixed(0)} MSps${state.mimo ? '/ch 2×2 MIMO' : ''} · ${st.fmt.toUpperCase()}`;
+    : `${st.freq_mhz.toFixed(2)} MHz${ncoTag} · BW ${st.bw_mhz.toFixed(0)} MHz · ${st.rate_msps.toFixed(0)} MSps${state.mimo ? '/ch 2×2 MIMO' : ''} · ${st.fmt.toUpperCase()}`;
   ui.stRadio.textContent = modeStr;
   if (st.stats) {
     ui.stUsb.textContent = `${st.stats.bursts_s.toFixed(0)} bursts/s · ${st.stats.mb_s.toFixed(2)} MB/s · drop ${st.stats.drops}`;
@@ -545,8 +836,96 @@ ui.holdBtn.addEventListener('click', () => {
   state.showPeakHold = !state.showPeakHold;
   ui.holdBtn.classList.toggle('active', state.showPeakHold);
 });
-ui.resetHoldBtn.addEventListener('click', () => dsp.resetHold());
+ui.dcBtn.addEventListener('click', () => {
+  state.dcNotch = !state.dcNotch;
+  ui.dcBtn.classList.toggle('active', state.dcNotch);
+  dsp.resetHold();
+});
+ui.resetHoldBtn.addEventListener('click', () => {
+  dsp.resetHold();
+  state.marker1 = null;
+  updateCursorHud();
+});
 ui.pauseBtn.addEventListener('click', () => sendCmd({ cmd: 'pause', paused: !state.paused }));
+
+ui.recBtn.addEventListener('click', () => {
+  if (state.rec) {
+    stopRecordingAndDownload();
+  } else {
+    state.rec = { chunks: [], bytes: 0, bursts: 0, samples: 0, numCh: 1, isCs8: false, freqHz: 0, rateHz: 0, bwHz: 0, startIso: '' };
+    ui.recBtn.classList.add('rec-active');
+    ui.recBtn.textContent = '■ 0.0 MB';
+  }
+});
+
+ui.beamToggleBtn.addEventListener('click', () => {
+  state.beamView = !state.beamView;
+  dsp.resetHold();
+  updateSteerVisuals();
+});
+ui.steerDeg.addEventListener('input', () => {
+  state.steerDeg = Number(ui.steerDeg.value);
+  updateSteerVisuals();
+});
+ui.steerAmp.addEventListener('input', () => {
+  state.steerAmp = Number(ui.steerAmp.value);
+  updateSteerVisuals();
+});
+ui.autoPeakBtn.addEventListener('click', () => {
+  state.beamView = true;
+  state.steerDeg = wrap180(state.lastRawPhaseDeg);
+  state.steerAmp = 1.0;
+  dsp.resetHold();
+  updateSteerVisuals();
+});
+ui.autoNullBtn.addEventListener('click', () => {
+  state.beamView = true;
+  state.steerDeg = wrap180(state.lastRawPhaseDeg + 180.0);
+  const ratio = state.lastRms1 > 1e-6 ? state.lastRms0 / state.lastRms1 : 1.0;
+  state.steerAmp = Math.max(0.1, Math.min(2.0, Math.round(ratio * 50) / 50));
+  dsp.resetHold();
+  updateSteerVisuals();
+});
+ui.calPhaseBtn.addEventListener('click', () => {
+  state.calPhaseDeg = state.lastRawPhaseDeg;
+  updateSteerVisuals();
+});
+ui.resetCalBtn.addEventListener('click', () => {
+  state.calPhaseDeg = 0;
+  updateSteerVisuals();
+});
+
+// Interactive spectrum cursor & click-to-measure M1 delta marker
+ui.plots.addEventListener('mousemove', (e) => {
+  const rect = ui.plots.getBoundingClientRect();
+  const relY = (e.clientY - rect.top) / rect.height;
+  if (relY > 0.45) {
+    state.cursorFrac = null;
+    ui.cursorHud.classList.add('hidden');
+    return;
+  }
+  state.cursorFrac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  updateCursorHud();
+});
+ui.plots.addEventListener('mouseleave', () => {
+  state.cursorFrac = null;
+  ui.cursorHud.classList.add('hidden');
+});
+ui.plots.addEventListener('click', (e) => {
+  const rect = ui.plots.getBoundingClientRect();
+  const relY = (e.clientY - rect.top) / rect.height;
+  if (relY > 0.45 || !state.lastSpec) return;
+  if (state.marker1) {
+    state.marker1 = null;
+  } else {
+    const sp = state.lastSpec;
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const k = Math.max(0, Math.min(sp.db.length - 1, Math.round(frac * (sp.db.length - 1))));
+    state.marker1 = { freqHz: sp.startHz + k * sp.stepHz, db: sp.db[k] };
+  }
+  updateCursorHud();
+});
+updateSteerVisuals();
 
 ui.snapBtn.addEventListener('click', () => {
   const url = workspace.capture();

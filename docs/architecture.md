@@ -95,6 +95,16 @@ Each 32-bit little-endian word packs `(I[13:0] << 16) | Q[13:0]` in two's comple
 
   Probing the pre-filter capture node `0x830ad440 = 0x11` freezes/repeats the SYSRAM capture buffer, confirming `0x830ad440 = 0x13` is the sole live ADC/DFE capture tap and **80 MHz** is the true 2.4 GHz hardware passband ceiling.
 
+### Hybrid Hardware LO + Phase-Coherent Digital NCO Tuning (1 Hz Continuous)
+Disassembly of MT7925 Stock FW (`SxCalTop` / `Patch_RF_SX_*`) and live A-die RFIC probing via `MCU_UNI_CMD_REG_ACCESS` tag `1` (`UNI_CMD_ACCESS_RF_REG_BASIC`) established two key synthesizer facts:
+1. The A-die exposes a 23-bit fractional-N register (`RF[0x0941] = INT[31:23] | FRAC[22:0]` against the 40 MHz XTAL, `RF[0x0922]` bit 31 VCO lock strobe, `RF[0x098e]` bit 15 lock detect), but engaging its manual override sequence (`RF[0x0010]`, `RF[0x088a]`, `RF[0x011c]`) routes the A-die front-end into internal loopback/calibration mode (`-34 dB` over-the-air RX attenuation).
+2. Normal over-the-air RX tuning runs through the A-die's hardware channel-table engine via `UNI_SNIFFER_CONFIG` across `2412–2484 MHz` (`Ch 1..14`), `5180–5885 MHz` (`Ch 36..177`), and `5955–7115 MHz` (`Ch 1..233`); out-of-table channels (such as 4.9 GHz `Ch 184` or 6 GHz `Ch 2 = 5935 MHz`) trip a stock firmware assert.
+
+To achieve **1 Hz continuous tuning** across the full analog passband without disturbing MediaTek's VCO/IQ calibration, `a9000_set_frequency()` combines the nearest calibrated hardware LO with an in-place **phase-coherent complex NCO mixer** (`a9000_nco_mix()`):
+- **Continuous ranges:** **`2380–2516 MHz`** (2.4 GHz, covering BLE Ch 37 `2402 MHz`, Ch 38 `2426 MHz`, Ch 39 `2480 MHz`, and arbitrary sub-MHz channels) and **`5120–7175 MHz`** (unbroken 2.055 GHz span bridging 5 GHz UNII-4/C-V2X and 6 GHz UNII-5..8).
+- When `freq_hz != hw_lo_hz`, `a9000_set_frequency()` automatically widens the analog filter (up to 80 MHz on 2.4 GHz / 160 MHz on 5/6 GHz) if needed so the target sits well inside the flat passband, then multiplies each burst by `exp(-j * 2π * offset_hz / fs * n)`.
+- In 2×2 MIMO mode, the exact same NCO phasor is applied to both `WF0` and `WF1`, preserving relative phase (`0.000°` error) and cross-correlation coherence `|ρ(0)|`. Live silicon verification confirmed exact `0.00 MHz` DC-spur shift accuracy (`+2.50 MHz` at `2434.5 MHz`, `+10.00 MHz` at `2402.0 MHz`) and non-inverted `I + jQ` spectral polarity.
+
 ### Manual RX Gain (Independent WF0 & WF1 Chains)
 Snapshotted after tuning so disabling manual gain restores the exact calibrated AGC baseline for each chain independently:
 - **Chain 0 (`WF0`) base:** `0x83000000` (`0x830000c4`, `0x83000108`, `0x83000150`)
@@ -150,8 +160,8 @@ Every commit is validated by GitHub Actions CI (`.github/workflows/ci.yml`) unde
 
 | Test Target | Runner | Coverage |
 |---|---|---|
-| `test_decode` | C11 (`ctest`) | Tri-band `a9000_freq_to_chan()` (including 2.4 GHz 80 MHz & 160→80 clamp, Ch 14, 5/6 GHz), Mode-1 bank de-interleave & `wr_ptr` rotation for SISO + 2×2 MIMO across `CS16`/`CF32`/`CS8`/`RAW14`, `a9k_icap_wait_us_for_rate()`, NULL/bounds API guards, `a9000_strerror()` |
-| `test_wasm_dsp` | Node.js (`ctest`) | 5 KiB WASM-SIMD128 `unpackIQ` (`CS16`/`CS8`), 1024/2048-pt Hann radix-4 FFT tone accuracy, EMA + Peak-Hold + `resetHold()`, and 2×2 MIMO zero-lag & shifted-lag (`lag = -2`) cross-correlation |
-| `test_web_server` | Node.js (`ctest`) | End-to-end HTTP + RFC 6455 WebSocket integration against `a9000_web -D`: static assets & MIME types, path traversal (`400`) & `404` guards, SISO `0x01`, 2.4 GHz 80 MHz tune, 2×2 MIMO `0x01` fed into `A9000Dsp`, asymmetric gain isolation (`>15 dB`), panoramic scan `0x02`, clean `SIGTERM` shutdown |
+| `test_decode` | C11 (`ctest`) | Tri-band `a9000_freq_to_chan()` (including 2.4 GHz 80 MHz, Ch 14, extended `2380–2516` / `5120–7175 MHz` hybrid bounds), `a9000_nco_mix()` (`CF32`/`CS16`/`CS8` + 2×2 MIMO phase preservation), Mode-1 bank de-interleave & `wr_ptr` rotation for SISO + 2×2 MIMO, ICAP timing helpers, NULL/bounds API guards |
+| `test_wasm_dsp` | Node.js (`ctest`) | 7.5 KiB WASM-SIMD128 `unpackIQ` (`CS16`/`CS8`), 1024/2048-pt Hann radix-4 FFT, SIMD128 `remove_dc_c32` (`>40 dB` notch), `mimo_beamform_c32` (`+3 dB` Auto-Peak, `>45 dB` Auto-Null), `mimo_xspec_accum` dual-emitter `∠S₀₁(f)` + `γ²(f)` + boresight calibration, and multi-lag MIMO cross-correlation |
+| `test_web_server` | Node.js (`ctest`) | End-to-end HTTP + RFC 6455 WebSocket integration against `a9000_web -D`: static assets & MIME types, executable-relative `web_root` discovery from `/tmp`, path traversal (`400`) & `404` guards, SISO `0x01`, 2.4 GHz 80 MHz & Hybrid LO+NCO (`2402.0`, `2437.5 MHz`) tuning, 2×2 MIMO `0x01`, asymmetric gain isolation, 1-hop 2.4 GHz panoramic scan `0x02`, clean `SIGTERM` shutdown |
 | `test_python_tools` | Python 3 (`ctest`) | Functional tests for `tools/a9000_spectrum.py` (synthetic `CF32` tone peak check) and `tools/a9000_plot_scan.py` (synthetic tri-band CSV with 5 GHz UNII-2C gap → PNG) |
 | `SoapySDRUtil --check=a9000` | CI step | Verifies `liba9000Support.so` loads cleanly into SoapySDR 0.8 |

@@ -98,6 +98,13 @@ export class A9000Dsp {
     this.pPeak    = alloc(MAX_BURST * 4);       // peak power
     this.pIq0     = alloc(MAX_BURST * 8);       // unpacked c32 Ch0 (up to 4096 * 8 = 32 KiB)
     this.pIq1     = alloc(MAX_BURST * 8);       // unpacked c32 Ch1
+    this.pIqBeam  = alloc(MAX_BURST * 8);       // beamformed c32 output
+    this.pRe1     = alloc(MAX_BURST * 4);       // FFT real scratch Ch1 (for xspec)
+    this.pIm1     = alloc(MAX_BURST * 4);       // FFT imag scratch Ch1 (for xspec)
+    this.pXp0     = alloc(MAX_BURST * 4);       // xspec |X0|^2 accumulator
+    this.pXp1     = alloc(MAX_BURST * 4);       // xspec |X1|^2 accumulator
+    this.pXre     = alloc(MAX_BURST * 4);       // xspec Re(X0 * conj(X1))
+    this.pXim     = alloc(MAX_BURST * 4);       // xspec Im(X0 * conj(X1))
     this.pLagRe   = alloc((2 * MAX_LAG + 1) * 4);
     this.pLagIm   = alloc((2 * MAX_LAG + 1) * 4);
     this.pMeta    = alloc(16);
@@ -111,6 +118,11 @@ export class A9000Dsp {
     this.f32Peak = new Float32Array(buf, this.pPeak, MAX_BURST);
     this.f32Iq0  = new Float32Array(buf, this.pIq0, MAX_BURST * 2);
     this.f32Iq1  = new Float32Array(buf, this.pIq1, MAX_BURST * 2);
+    this.f32IqBeam = new Float32Array(buf, this.pIqBeam, MAX_BURST * 2);
+    this.f32Xp0  = new Float32Array(buf, this.pXp0, MAX_BURST);
+    this.f32Xp1  = new Float32Array(buf, this.pXp1, MAX_BURST);
+    this.f32Xre  = new Float32Array(buf, this.pXre, MAX_BURST);
+    this.f32Xim  = new Float32Array(buf, this.pXim, MAX_BURST);
     this.f32LagRe = new Float32Array(buf, this.pLagRe, 2 * MAX_LAG + 1);
     this.f32LagIm = new Float32Array(buf, this.pLagIm, 2 * MAX_LAG + 1);
     this.f32Meta  = new Float32Array(buf, this.pMeta, 4);
@@ -118,8 +130,9 @@ export class A9000Dsp {
     this.fftSize = 0;
     this.perm = null;
     this.winSumSq = 1.0;
-    this.emaDb = [null, null];
-    this.peakHoldDb = [null, null];
+    this.emaDb = [null, null, null];
+    this.peakHoldDb = [null, null, null];
+    this.xspecEma = null;
 
     this.setFftSize(1024);
   }
@@ -143,42 +156,12 @@ export class A9000Dsp {
   }
 
   resetHold() {
-    this.emaDb = [null, null];
-    this.peakHoldDb = [null, null];
+    this.emaDb = [null, null, null];
+    this.peakHoldDb = [null, null, null];
+    this.xspecEma = null;
   }
 
-  /**
-   * Compute shifted dBFS spectrum for a raw burst (CS16 or CS8) on channel `chIdx` (0 or 1).
-   * Uses 50% overlapped FFT segments across the burst for lower variance.
-   * Returns { instantDb: Float32Array, avgDb: Float32Array, peakDb: Float32Array, elapsedUs: number }.
-   */
-  computeSpectrum(rawBytes, numSamples, isCs8, chIdx = 0, emaAlpha = 0.35) {
-    const t0 = performance.now();
-    const n = Math.min(this.fftSize, numSamples);
-    if (n !== this.fftSize) this.setFftSize(n);
-
-    const bytesPerSamp = isCs8 ? 2 : 4;
-    const totalBytes = numSamples * bytesPerSamp;
-    this.u8In0.set(rawBytes.subarray(0, totalBytes), 0);
-
-    // Zero power accumulators
-    this.f32Sum.fill(0, 0, n);
-    this.f32Peak.fill(0, 0, n);
-
-    const hop = n >> 1;
-    let segs = 0;
-    for (let off = 0; off + n <= numSamples; off += hop) {
-      const inPtr = this.pIn0 + off * bytesPerSamp;
-      if (isCs8) {
-        this.ex.psd_i8(inPtr, this.pWin, this.pRe, this.pIm, this.pTw, n, this.pSum, this.pPeak);
-      } else {
-        this.ex.psd_i16(inPtr, this.pWin, this.pRe, this.pIm, this.pTw, n, this.pSum, this.pPeak);
-      }
-      segs++;
-    }
-    if (segs === 0) segs = 1;
-
-    const fullScale = isCs8 ? 128.0 : 32768.0;
+  _finalizePsd(n, segs, fullScale, chIdx, emaAlpha, t0) {
     const norm = 1.0 / (segs * (this.coherentGain * fullScale) ** 2);
     const invLn10 = 10.0 / Math.LN10;
 
@@ -210,6 +193,50 @@ export class A9000Dsp {
       peakDb: new Float32Array(this.peakHoldDb[chIdx]),
       elapsedUs: (performance.now() - t0) * 1000.0,
     };
+  }
+
+  /**
+   * Compute shifted dBFS spectrum for a raw burst (CS16 or CS8) on channel `chIdx` (0 or 1).
+   * Uses 50% overlapped FFT segments across the burst for lower variance.
+   * When `dcNotch` is true, subtracts complex burst mean before FFT to suppress LO DC spike.
+   */
+  computeSpectrum(rawBytes, numSamples, isCs8, chIdx = 0, emaAlpha = 0.35, dcNotch = false) {
+    const t0 = performance.now();
+    const n = Math.min(this.fftSize, numSamples);
+    if (n !== this.fftSize) this.setFftSize(n);
+
+    const bytesPerSamp = isCs8 ? 2 : 4;
+    const totalBytes = numSamples * bytesPerSamp;
+    this.u8In0.set(rawBytes.subarray(0, totalBytes), 0);
+
+    // Zero power accumulators
+    this.f32Sum.fill(0, 0, n);
+    this.f32Peak.fill(0, 0, n);
+
+    const hop = n >> 1;
+    let segs = 0;
+    if (dcNotch) {
+      if (isCs8) this.ex.unpack_i8_c32(this.pIn0, this.pIq0, numSamples);
+      else this.ex.unpack_i16_c32(this.pIn0, this.pIq0, numSamples);
+      this.ex.remove_dc_c32(this.pIq0, numSamples);
+      for (let off = 0; off + n <= numSamples; off += hop) {
+        this.ex.psd_f32(this.pIq0 + off * 8, this.pWin, this.pRe, this.pIm, this.pTw, n, this.pSum, this.pPeak);
+        segs++;
+      }
+      return this._finalizePsd(n, segs || 1, 1.0, chIdx, emaAlpha, t0);
+    }
+
+    for (let off = 0; off + n <= numSamples; off += hop) {
+      const inPtr = this.pIn0 + off * bytesPerSamp;
+      if (isCs8) {
+        this.ex.psd_i8(inPtr, this.pWin, this.pRe, this.pIm, this.pTw, n, this.pSum, this.pPeak);
+      } else {
+        this.ex.psd_i16(inPtr, this.pWin, this.pRe, this.pIm, this.pTw, n, this.pSum, this.pPeak);
+      }
+      segs++;
+    }
+    const fullScale = isCs8 ? 128.0 : 32768.0;
+    return this._finalizePsd(n, segs || 1, fullScale, chIdx, emaAlpha, t0);
   }
 
   /** Unpack up to `maxSamples` complex samples from raw CS16/CS8 into a new normalized c32 Float32Array. */
@@ -268,6 +295,143 @@ export class A9000Dsp {
       phaseDeg,
       lagMag,
       maxLag: L,
+    };
+  }
+
+  /**
+   * 2x2 MIMO SIMD128 beamformer / null steerer:
+   *   y[n] = norm * (x0[n] + ampWeight * exp(j * thetaDeg) * x1[n])
+   * Assumes computeMimo() has already unpacked Ch0/Ch1 into WASM arenas (or unpacks if passed raw).
+   */
+  computeBeamform(rawCh0, rawCh1, numSamples, isCs8, thetaDeg = 0, ampWeight = 1.0, emaAlpha = 0.35, dcNotch = false) {
+    const t0 = performance.now();
+    const n = Math.min(this.fftSize, numSamples);
+    if (n !== this.fftSize) this.setFftSize(n);
+
+    if (rawCh0 && rawCh1) {
+      const bytesPerSamp = isCs8 ? 2 : 4;
+      const totalBytes = numSamples * bytesPerSamp;
+      this.u8In0.set(rawCh0.subarray(0, totalBytes), 0);
+      this.u8In1.set(rawCh1.subarray(0, totalBytes), 0);
+      if (isCs8) {
+        this.ex.unpack_i8_c32(this.pIn0, this.pIq0, numSamples);
+        this.ex.unpack_i8_c32(this.pIn1, this.pIq1, numSamples);
+      } else {
+        this.ex.unpack_i16_c32(this.pIn0, this.pIq0, numSamples);
+        this.ex.unpack_i16_c32(this.pIn1, this.pIq1, numSamples);
+      }
+    }
+    if (dcNotch) {
+      this.ex.remove_dc_c32(this.pIq0, numSamples);
+      this.ex.remove_dc_c32(this.pIq1, numSamples);
+    }
+
+    const rad = (thetaDeg * Math.PI) / 180.0;
+    const wRe = ampWeight * Math.cos(rad);
+    const wIm = ampWeight * Math.sin(rad);
+    const norm = 1.0 / Math.hypot(1.0, ampWeight);
+    this.ex.mimo_beamform_c32(this.pIq0, this.pIq1, this.pIqBeam, numSamples, wRe, wIm, norm);
+
+    this.f32Sum.fill(0, 0, n);
+    this.f32Peak.fill(0, 0, n);
+    const hop = n >> 1;
+    let segs = 0;
+    for (let off = 0; off + n <= numSamples; off += hop) {
+      this.ex.psd_f32(this.pIqBeam + off * 8, this.pWin, this.pRe, this.pIm, this.pTw, n, this.pSum, this.pPeak);
+      segs++;
+    }
+    const spec = this._finalizePsd(n, segs || 1, 1.0, 2, emaAlpha, t0);
+    const visN = Math.min(numSamples, 1024);
+    return {
+      ...spec,
+      iqBeam: new Float32Array(this.f32IqBeam.subarray(0, visN * 2)),
+    };
+  }
+
+  /**
+   * Per-frequency-bin 2x2 MIMO cross-spectrum phase angle (deg) and magnitude-squared coherence gamma^2(f).
+   * Uses 50%-overlapped Hann FFT segments + complex EMA across frames for reliable spatial coherence.
+   */
+  computeCrossSpectrum(rawCh0, rawCh1, numSamples, isCs8, calPhaseDeg = 0, emaAlpha = 0.25) {
+    const t0 = performance.now();
+    const n = Math.min(this.fftSize, numSamples);
+    if (n !== this.fftSize) this.setFftSize(n);
+
+    if (rawCh0 && rawCh1) {
+      const bytesPerSamp = isCs8 ? 2 : 4;
+      const totalBytes = numSamples * bytesPerSamp;
+      this.u8In0.set(rawCh0.subarray(0, totalBytes), 0);
+      this.u8In1.set(rawCh1.subarray(0, totalBytes), 0);
+      if (isCs8) {
+        this.ex.unpack_i8_c32(this.pIn0, this.pIq0, numSamples);
+        this.ex.unpack_i8_c32(this.pIn1, this.pIq1, numSamples);
+      } else {
+        this.ex.unpack_i16_c32(this.pIn0, this.pIq0, numSamples);
+        this.ex.unpack_i16_c32(this.pIn1, this.pIq1, numSamples);
+      }
+    }
+    this.ex.remove_dc_c32(this.pIq0, numSamples);
+    this.ex.remove_dc_c32(this.pIq1, numSamples);
+
+    this.f32Xp0.fill(0, 0, n);
+    this.f32Xp1.fill(0, 0, n);
+    this.f32Xre.fill(0, 0, n);
+    this.f32Xim.fill(0, 0, n);
+
+    const hop = n >> 1;
+    for (let off = 0; off + n <= numSamples; off += hop) {
+      this.ex.mimo_xspec_accum(
+        this.pIq0 + off * 8, this.pIq1 + off * 8, this.pWin,
+        this.pRe, this.pIm, this.pRe1, this.pIm1,
+        this.pTw, n, this.pXp0, this.pXp1, this.pXre, this.pXim,
+      );
+    }
+
+    if (!this.xspecEma || this.xspecEma.n !== n) {
+      this.xspecEma = {
+        n,
+        p0: new Float32Array(n),
+        p1: new Float32Array(n),
+        re: new Float32Array(n),
+        im: new Float32Array(n),
+        init: false,
+      };
+    }
+
+    const perm = this.perm;
+    const e = this.xspecEma;
+    const oneMinus = 1.0 - emaAlpha;
+    const phaseDeg = new Float32Array(n);
+    const coherence = new Float32Array(n);
+
+    for (let k = 0; k < n; k++) {
+      const idx = perm[k];
+      const v0 = this.f32Xp0[idx];
+      const v1 = this.f32Xp1[idx];
+      const vr = this.f32Xre[idx];
+      const vi = this.f32Xim[idx];
+      if (!e.init) {
+        e.p0[k] = v0; e.p1[k] = v1; e.re[k] = vr; e.im[k] = vi;
+      } else {
+        e.p0[k] = emaAlpha * v0 + oneMinus * e.p0[k];
+        e.p1[k] = emaAlpha * v1 + oneMinus * e.p1[k];
+        e.re[k] = emaAlpha * vr + oneMinus * e.re[k];
+        e.im[k] = emaAlpha * vi + oneMinus * e.im[k];
+      }
+      const denom = e.p0[k] * e.p1[k] + 1e-18;
+      const g2 = Math.min(1.0, (e.re[k] * e.re[k] + e.im[k] * e.im[k]) / denom);
+      coherence[k] = g2;
+      let ph = (Math.atan2(e.im[k], e.re[k]) * 180.0) / Math.PI - calPhaseDeg;
+      while (ph > 180.0) ph -= 360.0;
+      while (ph < -180.0) ph += 360.0;
+      phaseDeg[k] = ph;
+    }
+    e.init = true;
+
+    return {
+      phaseDeg,
+      coherence,
+      elapsedUs: (performance.now() - t0) * 1000.0,
     };
   }
 }

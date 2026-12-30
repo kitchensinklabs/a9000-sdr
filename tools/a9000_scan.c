@@ -78,8 +78,7 @@ struct hop_spec {
 };
 
 static const struct hop_spec kHops2G[] = {
-    {"2.4G", 2422.0, 40.0,  80000000u, 2402.0, 2442.0},
-    {"2.4G", 2462.0, 40.0,  80000000u, 2442.0, 2484.0},
+    {"2.4G", 2442.0, 80.0,  80000000u, 2402.0, 2482.0},
 };
 
 static const struct hop_spec kHops5G[] = {

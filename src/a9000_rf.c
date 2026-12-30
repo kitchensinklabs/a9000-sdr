@@ -5,10 +5,10 @@
 #include <stdlib.h>
 
 /* Map requested (freq_hz, bw_hz) to MT7925 UNI_SNIFFER_CONFIG parameters.
- * Supported bands:
- *   - 2.4 GHz: 2412..2484 MHz (20 / 40 / 80 MHz BW)
- *   - 5 GHz:   5180..5885 MHz (20 / 40 / 80 / 160 MHz BW)
- *   - 6 GHz:   5955..7115 MHz (20 / 40 / 80 / 160 MHz BW)
+ * Hardware LO bands (snapped to stock firmware Wi-Fi channel table):
+ *   - 2.4 GHz: 2380..2516 MHz -> HW LO 2412..2484 MHz (20 / 40 / 80 MHz BW)
+ *   - 5 GHz:   5120..5924 MHz -> HW LO 5180..5885 MHz (20 / 40 / 80 / 160 MHz BW)
+ *   - 6 GHz:   5925..7175 MHz -> HW LO 5955..7115 MHz (20 / 40 / 80 / 160 MHz BW)
  */
 int a9000_freq_to_chan(uint64_t freq_hz, uint32_t bw_hz,
                        uint8_t *ch_band_out, uint8_t *control_ch_out,
@@ -24,7 +24,7 @@ int a9000_freq_to_chan(uint64_t freq_hz, uint32_t bw_hz,
     else if (bw_mhz <= 120u) bw_mhz = 80u;
     else                     bw_mhz = 160u;
 
-    if (mhz >= 2400u && mhz <= 2500u) {
+    if (mhz >= 2380u && mhz <= 2516u) {
         ch_band = 1u;
         if (bw_mhz > 80u) bw_mhz = 80u;
         /* Signed arithmetic prevents uint32 underflow for 2400..2404 MHz */
@@ -53,7 +53,7 @@ int a9000_freq_to_chan(uint64_t freq_hz, uint32_t bw_hz,
             bw_code = 0u;
         }
         actual_mhz = (cent_ch == 14u) ? 2484u : (2407u + 5u * cent_ch);
-    } else if (mhz >= 5150u && mhz <= 5900u) {
+    } else if (mhz >= 5120u && mhz <= 5924u) {
         ch_band = 2u;
         if (bw_mhz == 160u) {
             /* Standard 5 GHz 160 MHz center channels: 50 (5250) or 114 (5570) or 163 (5815) */
@@ -103,7 +103,7 @@ int a9000_freq_to_chan(uint64_t freq_hz, uint32_t bw_hz,
             bw_code = 0u;
             actual_mhz = 5000u + 5u * cent_ch;
         }
-    } else if (mhz >= 5925u && mhz <= 7125u) {
+    } else if (mhz >= 5925u && mhz <= 7175u) {
         ch_band = 3u;
         if (bw_mhz == 160u) {
             /* 6 GHz 160 MHz blocks: center_ch = 15, 47, 79, 111, 143, 175, 207 */
@@ -173,10 +173,42 @@ int a9000_set_frequency(a9000_dev_t *d, uint64_t freq_hz, uint32_t bw_hz,
                         uint64_t *actual_freq_hz) {
     if (!d) return A9000_ERR_INVALID;
     uint8_t ch_band, ctrl_ch, cent_ch, bw_code, sco;
-    uint64_t actual = 0;
+    uint64_t hw_lo_hz = 0;
     int r = a9000_freq_to_chan(freq_hz, bw_hz, &ch_band, &ctrl_ch, &cent_ch,
-                               &bw_code, &sco, &actual);
+                               &bw_code, &sco, &hw_lo_hz);
     if (r != A9000_OK) return r;
+
+    /* Hybrid LO + Digital NCO: if target differs from hardware LO, widen the analog
+     * RF filter if needed so the target center sits comfortably inside the passband. */
+    int64_t nco_hz = (int64_t)freq_hz - (int64_t)hw_lo_hz;
+    int64_t abs_nco = (nco_hz < 0) ? -nco_hz : nco_hz;
+    uint32_t hw_bw_hz = (bw_code == 2u) ? 160000000u :
+                        (bw_code == 1u) ?  80000000u :
+                        (sco != 0u)     ?  40000000u : 20000000u;
+    uint32_t max_band_bw = (ch_band == 1u) ? 80000000u : 160000000u;
+    if (abs_nco > 0 && (uint64_t)(abs_nco * 2 + 8000000) > (uint64_t)hw_bw_hz &&
+        hw_bw_hz < max_band_bw) {
+        uint64_t req_bw = (uint64_t)(abs_nco * 2 + 16000000);
+        uint32_t wide_bw = (req_bw <= 40000000ull) ? 40000000u :
+                           (req_bw <= 80000000ull) ? 80000000u : 160000000u;
+        if (wide_bw > max_band_bw) wide_bw = max_band_bw;
+        uint8_t wb, wctrl, wcent, wbwc, wsco;
+        uint64_t wlo = 0;
+        if (a9000_freq_to_chan(freq_hz, wide_bw, &wb, &wctrl, &wcent, &wbwc, &wsco, &wlo) == A9000_OK) {
+            int64_t woff = (int64_t)freq_hz - (int64_t)wlo;
+            int64_t wabs = (woff < 0) ? -woff : woff;
+            uint32_t w_hw_bw = (wbwc == 2u) ? 160000000u :
+                               (wbwc == 1u) ?  80000000u :
+                               (wsco != 0u) ?  40000000u : 20000000u;
+            /* Accept widened filter when it keeps target strictly inside passband margin */
+            if ((uint64_t)(wabs * 2) < (uint64_t)w_hw_bw) {
+                ch_band = wb; ctrl_ch = wctrl; cent_ch = wcent;
+                bw_code = wbwc; sco = wsco;
+                hw_lo_hz = wlo; hw_bw_hz = w_hw_bw;
+                nco_hz = woff; abs_nco = wabs;
+            }
+        }
+    }
 
     uint8_t rsp[4096];
     int rlen = 0;
@@ -202,12 +234,16 @@ int a9000_set_frequency(a9000_dev_t *d, uint64_t freq_hz, uint32_t bw_hz,
                          cfg, sizeof(cfg), rsp, sizeof(rsp), &rlen);
     if (r != A9000_OK) return r;
 
-    d->freq_hz = actual;
-    if (bw_code == 2u)      d->bw_hz = 160000000u;
-    else if (bw_code == 1u) d->bw_hz = 80000000u;
-    else if (sco != 0u)     d->bw_hz = 40000000u;
-    else                    d->bw_hz = 20000000u;
-    if (actual_freq_hz) *actual_freq_hz = actual;
+    /* Clamp NCO offset to valid analog passband half-width */
+    int64_t max_nco = (int64_t)(hw_bw_hz / 2u);
+    if (nco_hz > max_nco) nco_hz = max_nco;
+    if (nco_hz < -max_nco) nco_hz = -max_nco;
+
+    d->hw_freq_hz    = hw_lo_hz;
+    d->nco_offset_hz = nco_hz;
+    d->freq_hz       = (uint64_t)((int64_t)hw_lo_hz + nco_hz);
+    d->bw_hz         = hw_bw_hz;
+    if (actual_freq_hz) *actual_freq_hz = d->freq_hz;
 
     /* Re-arm ICAP clocks/tap, refresh AGC baseline on auto channels, and re-apply manual gain */
     if (d->sample_rate_hz) a9k_icap_arm(d, d->sample_rate_hz);
@@ -222,6 +258,8 @@ int a9000_set_frequency(a9000_dev_t *d, uint64_t freq_hz, uint32_t bw_hz,
 }
 
 uint64_t a9000_get_frequency(const a9000_dev_t *d) { return d ? d->freq_hz : 0; }
+uint64_t a9000_get_hw_frequency(const a9000_dev_t *d) { return d ? d->hw_freq_hz : 0; }
+int64_t  a9000_get_nco_offset(const a9000_dev_t *d) { return d ? d->nco_offset_hz : 0; }
 uint32_t a9000_get_bandwidth(const a9000_dev_t *d) { return d ? d->bw_hz : 0; }
 
 static int gain_snapshot_ch(a9000_dev_t *d, uint8_t ch) {
