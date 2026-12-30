@@ -64,17 +64,27 @@ add_executable(a9000_web tools/a9000_web.c)
 target_compile_options(a9000_web PRIVATE -Wall -Wextra -Werror -O2)
 target_link_libraries(a9000_web PRIVATE a9000sdr Threads::Threads m)
 
-# Offline unit tests
+# Offline unit & integration tests
 if(BUILD_TESTS)
     enable_testing()
     add_executable(test_decode tests/test_decode.c)
+    target_include_directories(test_decode PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_options(test_decode PRIVATE -Wall -Wextra -Werror -O2)
     target_link_libraries(test_decode PRIVATE a9000sdr_static m)
     add_test(NAME test_decode COMMAND test_decode)
+
     find_program(NODE_EXECUTABLE node)
     if(NODE_EXECUTABLE)
         add_test(NAME test_wasm_dsp
                  COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wasm_dsp.mjs)
+        add_test(NAME test_web_server
+                 COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_server.mjs $<TARGET_FILE:a9000_web>)
+    endif()
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        add_test(NAME test_python_tools
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python_tools.py)
     endif()
 endif()
 

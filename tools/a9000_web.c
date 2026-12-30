@@ -688,9 +688,18 @@ static void *radio_worker(void *arg) {
         if (s->demo) {
             if (applied_gen != c.gen) {
                 applied_gen = c.gen;
+                uint8_t b = 0, cc = 0, ce = 0, bwc = 0, sco = 0;
+                uint64_t af = c.freq_hz;
+                uint32_t abw = c.bw_hz;
+                if (a9000_freq_to_chan(c.freq_hz, c.bw_hz, &b, &cc, &ce, &bwc, &sco, &af) == A9000_OK) {
+                    if (bwc == 2u)      abw = 160000000u;
+                    else if (bwc == 1u) abw = 80000000u;
+                    else if (sco != 0u) abw = 40000000u;
+                    else                abw = 20000000u;
+                }
                 pthread_mutex_lock(&s->cfg_mtx);
-                s->stat_actual_freq_hz = c.freq_hz;
-                s->stat_actual_bw_hz = c.bw_hz;
+                s->stat_actual_freq_hz = af;
+                s->stat_actual_bw_hz = abw;
                 s->stat_actual_rate_hz = c.rate_hz;
                 s->stat_bursts_s = 40.0;
                 s->stat_mb_s = 0.66;

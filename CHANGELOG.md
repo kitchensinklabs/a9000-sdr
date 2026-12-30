@@ -2,6 +2,17 @@
 
 All notable changes to **a9000-sdr** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Native 80 MHz 2.4 GHz Full-ISM Mode (`bw_code=1`):** Unlocked native 80 MHz RF bandwidth on the 2.4 GHz band (`2402–2482 MHz`, Ch 5–9 / center Ch 7 = `2442 MHz`, `0x83081000 = 0x82100000`), capturing Wi-Fi Channels 1–13 and all 40 BLE channels simultaneously with zero `±40 MHz` `sinc` notch or spectral mirroring in both SISO and 2×2 MIMO (`+41 dB` verified per-chain gain isolation).
+- **Web GUI Band-Aware Bandwidth Controls & `2.4G-80` Preset:** Updated the 2.4 GHz preset chip to `2.4G-80` (`2442 MHz`, `BW 80 MHz`, `80 MSps`) and disabled the `160 MHz` option (`160 MHz (5/6G)`) when tuned to 2.4 GHz to reflect the verified analog LPF passband limit. Aligned `-D` demo mode frequency/bandwidth snapping with `a9000_freq_to_chan()`.
+- **Expanded Offline Test Coverage & CI Integration (`ctest` 4/4 + SoapySDR check):**
+  - Added full HTTP + RFC 6455 WebSocket integration test suite (`tests/test_web_server.mjs`) covering static serving, MIME types, path traversal rejection, SISO/MIMO binary frames fed into WASM coherence, asymmetric gain isolation, panoramic scan frames, and clean `SIGTERM` shutdown.
+  - Added Python tool functional test suite (`tests/test_python_tools.py`) for `a9000_spectrum.py` and `a9000_plot_scan.py`.
+  - Expanded `tests/test_decode.c` (2.4 GHz 80 MHz, 160→80 clamp, Ch 14, ICAP timing helpers, NULL/bounds API guards) and `tests/test_wasm_dsp.mjs` (`unpackIQ`, 2048-pt FFT, EMA/peak-hold, shifted-lag MIMO).
+  - Wired all 4 test suites and `SoapySDRUtil --check=a9000` into `CMakeLists.txt` and `.github/workflows/ci.yml`.
+
 ## [0.2.0] — 2026-12-29
 
 ### Added

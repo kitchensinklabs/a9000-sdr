@@ -39,7 +39,7 @@ Powered by [`whitehatgl`](https://github.com/jstockdale/whitehatrf) (single-cont
 | Parameter | Verified Capability |
 |---|---|
 | **Frequency Coverage** | **2.4 GHz** (2412–2484 MHz), **5 GHz** (5180–5885 MHz), **6 GHz** (5955–7115 MHz) |
-| **RF Channel Bandwidth** | **20 / 40 / 80 / 160 MHz** calibrated analog/digital passband (`±0.9 dB` flatness @ 160 MHz in 6 GHz) |
+| **RF Channel Bandwidth** | **20 / 40 / 80 MHz** on 2.4 GHz (full ISM + BLE in one shot!) · **20 / 40 / 80 / 160 MHz** on 5 & 6 GHz (`±0.9 dB` flatness @ 160 MHz in 6 GHz) |
 | **ADC/DFE ICAP Sample Rate** | **40 / 80 / 160 / 320 MSps** (SISO) · **20 / 40 / 80 / 160 MSps per chain** (2×2 MIMO, 320 Mwords/s aggregate) |
 | **RX Channels & MIMO** | **1×1 SISO** (4,096 samples/burst) & **Phase-Coherent 2×2 MIMO** (`WF0 + WF1`, 2,048 samples/ch/burst, **`\|ρ\| = 0.9884 @ lag = 0`**, **`>54 dB`** per-chain gain isolation) |
 | **Burst Streaming** | Direct **PSE → USB 3.0 UDMA (`EP 0x84`)** via AndesCore N45 PMA-accelerated Stock-FW hook (~1,270–1,365 bursts/s `raw14`, ~2,115 bursts/s `cs8`, zero drops) |
@@ -57,6 +57,7 @@ Measured live on a stock Netgear Nighthawk A9000 (`0846:9072`):
 | **2.4 GHz** | 2437 MHz (Ch 6) | 20 MHz | 40 MSps | SISO | 0.988 | 21.4 dB stopband rejection | 0 |
 | **2.4 GHz** | 2437 MHz (Ch 6) | 20 MHz | 20 MSps/ch | **2×2 MIMO** | 0.99 | **`\|ρ\| = 0.9884` @ `lag = 0`**, `>54 dB` chain isolation | 0 |
 | **2.4 GHz** | 2447 MHz (Ch 6/40+) | 40 MHz | 80 MSps | SISO | 0.998 | 16.7 dB stopband rejection | 0 |
+| **2.4 GHz** | 2442 MHz (Ch 7, Full ISM) | **80 MHz** | 160 MSps | SISO / **2×2 MIMO** | **1.004** | **36 dB** stopband rejection · **`+41.1 dB`** MIMO isolation | 0 |
 | **5 GHz** | 5210 MHz (Ch 36/42) | 80 MHz | 160 MSps | SISO | 0.969 | 19.8 dB stopband rejection | 0 |
 | **5 GHz** | 5250 MHz (Ch 36/50) | 160 MHz | 160 MSps | SISO | 1.006 | Full 160 MHz flat passband | 0 |
 | **5 GHz** | 5250 MHz (Ch 36/50) | 160 MHz | 320 MSps | SISO | 1.005 | **34.1 dB** symmetric stopband rejection | 0 |

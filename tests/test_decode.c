@@ -4,6 +4,7 @@
  * Offline unit tests for liba9000sdr channel mapping and Mode-1 ICAP decoders.
  */
 #include "a9000sdr.h"
+#include "a9000_internal.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,18 +17,6 @@
         exit(1); \
     } \
 } while (0)
-
-static void put_le16(uint8_t *p, uint16_t v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-}
-
-static void put_le32(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
-}
 
 static uint16_t pack14(int16_t v) {
     return (uint16_t)(v & 0x3fff);
@@ -43,11 +32,37 @@ static void test_freq_to_chan(void) {
     CHECK(band == 1 && ctrl == 6 && cent == 6 && bwc == 0 && sco == 0);
     CHECK(actual == 2437000000ull);
 
-    /* 2.4 GHz 40 MHz clamps >40 MHz to 40 MHz */
-    CHECK(a9000_freq_to_chan(2447000000ull, 80000000u,
+    /* 2.4 GHz Ch 14 (2484 MHz) 20 MHz */
+    CHECK(a9000_freq_to_chan(2484000000ull, 20000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 1 && ctrl == 14 && cent == 14 && bwc == 0 && sco == 0);
+    CHECK(actual == 2484000000ull);
+
+    /* 2.4 GHz 40 MHz Ch 6/8 (2447 MHz) */
+    CHECK(a9000_freq_to_chan(2447000000ull, 40000000u,
                              &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
     CHECK(band == 1 && ctrl == 6 && cent == 8 && bwc == 0 && sco == 1);
     CHECK(actual == 2447000000ull);
+
+    /* 2.4 GHz native 80 MHz Full-ISM Ch 7 (2442 MHz) */
+    CHECK(a9000_freq_to_chan(2442000000ull, 80000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 1 && ctrl == 7 && cent == 7 && bwc == 1 && sco == 0);
+    CHECK(actual == 2442000000ull);
+
+    /* 2.4 GHz >80 MHz safely clamps to 80 MHz (Ch 5..9 bounds) */
+    CHECK(a9000_freq_to_chan(2412000000ull, 160000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 1 && ctrl == 5 && cent == 5 && bwc == 1 && sco == 0);
+    CHECK(actual == 2432000000ull);
+
+    /* 5 GHz 20 MHz & 40 MHz */
+    CHECK(a9000_freq_to_chan(5180000000ull, 20000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 2 && ctrl == 36 && cent == 36 && bwc == 0 && sco == 0 && actual == 5180000000ull);
+    CHECK(a9000_freq_to_chan(5755000000ull, 40000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 2 && ctrl == 149 && cent == 151 && bwc == 0 && sco == 1 && actual == 5755000000ull);
 
     /* 5 GHz 80 MHz Ch 36/42 (5210 MHz) */
     CHECK(a9000_freq_to_chan(5210000000ull, 80000000u,
@@ -73,11 +88,60 @@ static void test_freq_to_chan(void) {
     CHECK(band == 3 && ctrl == 33 && cent == 47 && bwc == 2 && sco == 0);
     CHECK(actual == 6185000000ull);
 
+    /* 6 GHz 20 MHz & 40 MHz */
+    CHECK(a9000_freq_to_chan(5955000000ull, 20000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 3 && ctrl == 1 && cent == 1 && bwc == 0 && sco == 0 && actual == 5955000000ull);
+    CHECK(a9000_freq_to_chan(5965000000ull, 40000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_OK);
+    CHECK(band == 3 && ctrl == 1 && cent == 3 && bwc == 0 && sco == 1 && actual == 5965000000ull);
+
     /* Out-of-band rejected */
     CHECK(a9000_freq_to_chan(915000000ull, 20000000u,
                              &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_ERR_INVALID);
+    CHECK(a9000_freq_to_chan(5100000000ull, 20000000u,
+                             &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_ERR_INVALID);
     CHECK(a9000_freq_to_chan(8000000000ull, 80000000u,
                              &band, &ctrl, &cent, &bwc, &sco, &actual) == A9000_ERR_INVALID);
+}
+
+static void test_api_guards_and_timing(void) {
+    /* ICAP ring fill wait_us: SISO bus == rate, 2x2 MIMO bus == 2 * rate */
+    CHECK(a9k_icap_wait_us_for_rate( 40000000u, A9000_RX_SISO_CH0) == 112u);
+    CHECK(a9k_icap_wait_us_for_rate( 80000000u, A9000_RX_SISO_CH0) ==  60u);
+    CHECK(a9k_icap_wait_us_for_rate(160000000u, A9000_RX_SISO_CH0) ==  32u);
+    CHECK(a9k_icap_wait_us_for_rate(320000000u, A9000_RX_SISO_CH0) ==  18u);
+    CHECK(a9k_icap_wait_us_for_rate( 20000000u, A9000_RX_MIMO_2X2) == 112u);
+    CHECK(a9k_icap_wait_us_for_rate( 40000000u, A9000_RX_MIMO_2X2) ==  60u);
+    CHECK(a9k_icap_wait_us_for_rate( 80000000u, A9000_RX_MIMO_2X2) ==  32u);
+    CHECK(a9k_icap_wait_us_for_rate(160000000u, A9000_RX_MIMO_2X2) ==  18u);
+
+    /* NULL / out-of-range API guards */
+    a9000_gain_t ok_g = {2, 3, 4};
+    a9000_gain_t bad_lna = {6, 0, 0}, bad_lpf = {0, 9, 0}, bad_dig = {0, 0, 13};
+    a9000_dev_t dummy;
+    memset(&dummy, 0, sizeof(dummy));
+    CHECK(a9000_set_frequency(NULL, 5210000000ull, 80000000u, NULL) == A9000_ERR_INVALID);
+    CHECK(a9000_set_sample_rate(NULL, 80000000u) == A9000_ERR_INVALID);
+    CHECK(a9000_set_sample_rate(&dummy, 12345678u) == A9000_ERR_INVALID);
+    CHECK(a9000_set_rx_mode(NULL, A9000_RX_MIMO_2X2) == A9000_ERR_INVALID);
+    CHECK(a9000_set_rx_mode(&dummy, (a9000_rx_mode_t)99) == A9000_ERR_INVALID);
+    CHECK(a9000_set_gain_ch(NULL, 0, &ok_g) == A9000_ERR_INVALID);
+    CHECK(a9000_set_gain_ch(&dummy, 2, &ok_g) == A9000_ERR_INVALID);
+    CHECK(a9000_set_gain_ch(&dummy, 0, &bad_lna) == A9000_ERR_INVALID);
+    CHECK(a9000_set_gain_ch(&dummy, 0, &bad_lpf) == A9000_ERR_INVALID);
+    CHECK(a9000_set_gain_ch(&dummy, 0, &bad_dig) == A9000_ERR_INVALID);
+    CHECK(a9000_get_gain_ch(NULL, 0, NULL, NULL) == A9000_ERR_INVALID);
+    CHECK(a9000_get_gain_ch(&dummy, 2, NULL, NULL) == A9000_ERR_INVALID);
+    CHECK(a9000_get_frequency(NULL) == 0);
+    CHECK(a9000_get_bandwidth(NULL) == 0);
+    CHECK(a9000_get_sample_rate(NULL) == 0);
+    CHECK(a9000_get_rx_mode(NULL) == A9000_RX_SISO_CH0);
+    CHECK(a9000_stream_rx(NULL, A9000_FMT_CS16, 1, NULL, NULL, NULL) == A9000_ERR_INVALID);
+    CHECK(strcmp(a9000_strerror(A9000_OK), "OK") == 0);
+    CHECK(strlen(a9000_strerror(A9000_ERR_NO_DEVICE)) > 0);
+    CHECK(strlen(a9000_strerror(A9000_ERR_TIMEOUT)) > 0);
+    CHECK(strlen(a9000_strerror(-999)) > 0);
 }
 
 /* Encode chronological samples into MT7925 Mode-1 bank-interleaved 16 KiB SYSRAM */
@@ -307,10 +371,11 @@ static void test_decode_cs8_mimo(void) {
 
 int main(void) {
     test_freq_to_chan();
+    test_api_guards_and_timing();
     test_decode_raw14();
     test_decode_cs8();
     test_decode_raw14_mimo();
     test_decode_cs8_mimo();
-    printf("All liba9000sdr unit tests passed (SISO + 2x2 MIMO).\n");
+    printf("All liba9000sdr unit tests passed (SISO + 2x2 MIMO + API guards).\n");
     return 0;
 }

@@ -28,8 +28,11 @@ jobs:
       - name: Build (strict -Wall -Wextra -Werror)
         run: cmake --build build -j
 
-      - name: Run offline unit tests (C + WASM-SIMD128)
+      - name: Run offline unit & integration tests (C + WASM + Web + Python)
         run: ctest --test-dir build --output-on-failure
+
+      - name: Verify SoapySDR plugin loads cleanly
+        run: SOAPY_SDR_PLUGIN_PATH=$PWD/build/soapy SoapySDRUtil --check=a9000
 
       - name: Verify staged install and pkg-config
         run: |

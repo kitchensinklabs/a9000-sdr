@@ -83,7 +83,8 @@ Each 32-bit little-endian word packs `(I[13:0] << 16) | Q[13:0]` in two's comple
 ### Tuning
 `a9000_set_frequency()` enables sniffer mode (`UNI_SNIFFER_ENABLE`) and sends `UNI_SNIFFER_CONFIG`:
 - `ch_band`: `1` = 2.4 GHz, `2` = 5 GHz, `3` = 6 GHz
-- `bw_code`: `0` = 20 MHz (`sco=0`) or 40 MHz (`sco=1`), `1` = 80 MHz, `2` = 160 MHz (hardware maximum on A9000 BE6500)
+- `bw_code`: `0` = 20 MHz (`sco=0`) or 40 MHz (`sco=1`), `1` = **80 MHz** (supported on **2.4, 5, and 6 GHz**!), `2` = **160 MHz** (5 and 6 GHz; hardware maximum on A9000 BE6500)
+- **Full-ISM 80 MHz on 2.4 GHz (`bw_code = 1`, e.g. Ch 7 = 2442 MHz):** Verified live on MT7925U silicon — configures PHY digital BW class `0x83081000 = 0x82100000` and widens the 2.4 GHz RFIC analog LPF to capture the entire **2402–2482 MHz** Wi-Fi + BLE band in one shot (`I/Q = 1.004`, 36 dB stopband rejection, `+41.1 dB` 2×2 MIMO per-chain isolation; manual gain recommended to prevent multi-AP AGC saturation). Sending `bw_code = 2` (160 MHz) in 2.4 GHz is clamped by Stock FW to 80 MHz, and forcing `0x83081000[27:24] = 3` confirms the 2.4 GHz analog LPF rolls off outside `±40 MHz`, establishing **80 MHz** as the true 2.4 GHz hardware passband ceiling.
 
 ### Manual RX Gain (Independent WF0 & WF1 Chains)
 Snapshotted after tuning so disabling manual gain restores the exact calibrated AGC baseline for each chain independently:

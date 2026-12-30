@@ -151,6 +151,19 @@ workspace.onMarkerClick = (marker) => {
   sendCmd({ cmd: 'tune', freq_mhz: midMhz, bw_mhz: bw, rate_msps: rate });
 };
 
+function syncBwOptions(freqMhz, preferBw) {
+  const is2g = freqMhz >= 2400 && freqMhz <= 2500;
+  for (const opt of ui.bwSel.options) {
+    const v = Number(opt.value);
+    if (v === 160) {
+      opt.disabled = is2g;
+      opt.textContent = is2g ? '160 MHz (5/6G)' : '160 MHz';
+    }
+  }
+  const cur = preferBw ?? Number(ui.bwSel.value);
+  ui.bwSel.value = String(is2g && cur > 80 ? 80 : cur);
+}
+
 function syncRateOptions(mimo, preferRate) {
   const allowed = mimo ? [20, 40, 80, 160] : [40, 80, 160, 320];
   const cur = preferRate ?? Number(ui.rateSel.value);
@@ -397,7 +410,7 @@ function handleStatus(st) {
 
   ui.modeSel.value = st.mode === 'scan' ? st.scan_band : 'live';
   if (document.activeElement !== ui.freqInput) ui.freqInput.value = String(Math.round(st.freq_mhz));
-  ui.bwSel.value = String(Math.round(st.bw_mhz));
+  syncBwOptions(st.freq_mhz, Math.round(st.bw_mhz));
   syncRateOptions(state.mimo, Math.round(st.rate_msps));
   ui.fmtSel.value = st.fmt || 'cs16';
 
@@ -492,10 +505,12 @@ $('presets').addEventListener('click', (e) => {
 });
 
 function sendTune() {
+  const f = Number(ui.freqInput.value);
+  syncBwOptions(f);
   dsp.resetHold();
   sendCmd({
     cmd: 'tune',
-    freq_mhz: Number(ui.freqInput.value),
+    freq_mhz: f,
     bw_mhz: Number(ui.bwSel.value),
     rate_msps: Number(ui.rateSel.value),
   });

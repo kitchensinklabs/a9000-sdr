@@ -26,11 +26,20 @@ int a9000_freq_to_chan(uint64_t freq_hz, uint32_t bw_hz,
 
     if (mhz >= 2400u && mhz <= 2500u) {
         ch_band = 1u;
-        if (bw_mhz > 40u) bw_mhz = 40u;
+        if (bw_mhz > 80u) bw_mhz = 80u;
         int ch = (mhz >= 2480u) ? 14 : (int)((mhz - 2407u + 2u) / 5u);
         if (ch < 1) ch = 1;
         if (ch > 14) ch = 14;
-        if (bw_mhz == 40u) {
+        if (bw_mhz == 80u) {
+            /* Native MT7925U 80 MHz 2.4 GHz mode (bw_code=1, 0x83081000=0x82100000):
+             * covers the entire 2402-2482 MHz ISM + BLE band in one shot (Ch 7 = 2442 MHz). */
+            if (ch < 5) ch = 5;
+            if (ch > 9) ch = 9;
+            ctrl_ch = (uint8_t)ch;
+            cent_ch = (uint8_t)ch;
+            sco = 0u;
+            bw_code = 1u;
+        } else if (bw_mhz == 40u) {
             if (ch < 3) ch = 3;
             if (ch > 11) ch = 11;
             ctrl_ch = (uint8_t)(ch - 2);
