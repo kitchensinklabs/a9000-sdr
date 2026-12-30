@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(a9000-sdr VERSION 0.2.0 LANGUAGES C CXX)
+project(a9000-sdr VERSION 0.2.1 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)

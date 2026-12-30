@@ -2,17 +2,20 @@
 
 All notable changes to **a9000-sdr** are documented in this file.
 
-## [Unreleased]
+## [0.2.1] — 2026-12-29
 
 ### Added
 - **Native 80 MHz 2.4 GHz Full-ISM Mode (`bw_code=1`):** Unlocked native 80 MHz RF bandwidth across all 2.4 GHz channels `Ch 1..14` (`2412–2484 MHz` center, `2372–2524 MHz` passband edges; center `Ch 7 = 2442 MHz` captures `2402–2482 MHz` — Wi-Fi Channels 1–13 and all 40 BLE channels simultaneously with zero `±40 MHz` `sinc` notch or spectral mirroring in both SISO and 2×2 MIMO, `+41 dB` verified per-chain gain isolation).
-- **Channel-Mapping & Web Server Fixes:** Fixed `uint32_t` channel-calculation underflow at `2400–2404 MHz` and `5925–5947 MHz` in `a9000_freq_to_chan()`, changed the GUI frequency spinner to `step="5"` with `Enter`-to-snap, and resolved `a9000_web` static assets relative to `/proc/self/exe` so invoking `a9000_web` from any working directory works automatically.
-- **Web GUI Band-Aware Bandwidth Controls & `2.4G-80` Preset:** Updated the 2.4 GHz preset chip to `2.4G-80` (`2442 MHz`, `BW 80 MHz`, `80 MSps`) and disabled the `160 MHz` option (`160 MHz (5/6G)`) when tuned to 2.4 GHz to reflect the verified analog LPF passband limit. Aligned `-D` demo mode frequency/bandwidth snapping with `a9000_freq_to_chan()`.
+- **Web GUI Band-Aware Bandwidth Controls & `2.4G-80` Preset:** Updated the 2.4 GHz preset chip to `2.4G-80` (`2442 MHz`, `BW 80 MHz`, `80 MSps`), disabled the `160 MHz` option (`160 MHz (5/6G)`) when tuned to 2.4 GHz to reflect the verified analog LPF passband limit, changed the frequency spinner to `step="5"` with `Enter`-to-snap, and aligned `-D` demo mode snapping with `a9000_freq_to_chan()`.
 - **Expanded Offline Test Coverage & CI Integration (`ctest` 4/4 + SoapySDR check):**
-  - Added full HTTP + RFC 6455 WebSocket integration test suite (`tests/test_web_server.mjs`) covering static serving, MIME types, path traversal rejection, SISO/MIMO binary frames fed into WASM coherence, asymmetric gain isolation, panoramic scan frames, and clean `SIGTERM` shutdown.
+  - Added full HTTP + RFC 6455 WebSocket integration test suite (`tests/test_web_server.mjs`) covering static serving, MIME types, executable-relative `web_root` discovery, path traversal rejection, SISO/MIMO binary frames fed into WASM coherence, asymmetric gain isolation, panoramic scan frames, and clean `SIGTERM` shutdown.
   - Added Python tool functional test suite (`tests/test_python_tools.py`) for `a9000_spectrum.py` and `a9000_plot_scan.py`.
-  - Expanded `tests/test_decode.c` (2.4 GHz 80 MHz, 160→80 clamp, Ch 14, ICAP timing helpers, NULL/bounds API guards) and `tests/test_wasm_dsp.mjs` (`unpackIQ`, 2048-pt FFT, EMA/peak-hold, shifted-lag MIMO).
+  - Expanded `tests/test_decode.c` (2.4 GHz 80 MHz `Ch 1..14`, 160→80 clamp, `2400`/`5925 MHz` edge regressions, ICAP timing helpers, NULL/bounds API guards) and `tests/test_wasm_dsp.mjs` (`unpackIQ`, 2048-pt FFT, EMA/peak-hold, shifted-lag MIMO).
   - Wired all 4 test suites and `SoapySDRUtil --check=a9000` into `CMakeLists.txt` and `.github/workflows/ci.yml`.
+
+### Fixed
+- Fixed `uint32_t` channel-calculation underflow at `2400–2404 MHz` and `5925–5947 MHz` in `a9000_freq_to_chan()`.
+- Resolved `a9000_web` static assets relative to `/proc/self/exe` so invoking `a9000_web` from any working directory finds `gui/web` automatically.
 
 ## [0.2.0] — 2026-12-29
 
