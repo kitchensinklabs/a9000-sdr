@@ -67,6 +67,7 @@ const ui = {
   resetHoldBtn: $('resetHoldBtn'),
   pauseBtn: $('pauseBtn'),
   snapBtn: $('snapBtn'),
+  gainCh0: $('gainCh0'),
   gainCh1: $('gainCh1'),
   agc0: $('agc0'), lna0: $('lna0'), lpf0: $('lpf0'), dig0: $('dig0'),
   agc1: $('agc1'), lna1: $('lna1'), lpf1: $('lpf1'), dig1: $('dig1'),
@@ -423,8 +424,8 @@ function handleStatus(st) {
   if (Array.isArray(st.agc)) {
     ui.agc0.checked = !!st.agc[0];
     ui.agc1.checked = !!st.agc[1];
-    ui.lna0.disabled = ui.lpf0.disabled = ui.dig0.disabled = !!st.agc[0];
-    ui.lna1.disabled = ui.lpf1.disabled = ui.dig1.disabled = !!st.agc[1];
+    ui.gainCh0.classList.toggle('is-agc', !!st.agc[0]);
+    ui.gainCh1.classList.toggle('is-agc', !!st.agc[1]);
   }
   if (Array.isArray(st.gain)) {
     if (document.activeElement !== ui.lna0) ui.lna0.value = String(st.gain[0][0]);
@@ -555,15 +556,15 @@ ui.snapBtn.addEventListener('click', () => {
   a.click();
 });
 
-function bindGainChannel(ch, agcEl, lnaEl, lpfEl, digEl) {
+function bindGainChannel(ch, groupEl, agcEl, lnaEl, lpfEl, digEl) {
   agcEl.addEventListener('change', () => {
     const auto = agcEl.checked;
-    lnaEl.disabled = lpfEl.disabled = digEl.disabled = auto;
+    groupEl.classList.toggle('is-agc', auto);
     sendCmd({ cmd: 'gain', ch, auto });
   });
   const sendManual = () => {
     agcEl.checked = false;
-    lnaEl.disabled = lpfEl.disabled = digEl.disabled = false;
+    groupEl.classList.remove('is-agc');
     sendCmd({
       cmd: 'gain',
       ch,
@@ -573,12 +574,18 @@ function bindGainChannel(ch, agcEl, lnaEl, lpfEl, digEl) {
       dig: Number(digEl.value),
     });
   };
-  lnaEl.addEventListener('change', sendManual);
-  lpfEl.addEventListener('change', sendManual);
-  digEl.addEventListener('change', sendManual);
+  for (const el of [lnaEl, lpfEl, digEl]) {
+    el.addEventListener('change', sendManual);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        sendManual();
+        el.blur();
+      }
+    });
+  }
 }
-bindGainChannel(0, ui.agc0, ui.lna0, ui.lpf0, ui.dig0);
-bindGainChannel(1, ui.agc1, ui.lna1, ui.lpf1, ui.dig1);
+bindGainChannel(0, ui.gainCh0, ui.agc0, ui.lna0, ui.lpf0, ui.dig0);
+bindGainChannel(1, ui.gainCh1, ui.agc1, ui.lna1, ui.lpf1, ui.dig1);
 
 ui.isoCh1Loud.addEventListener('click', () => {
   sendCmd({ cmd: 'gain', ch: 0, auto: false, lna: 0, lpf: 0, dig: 0 });

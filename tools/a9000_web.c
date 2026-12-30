@@ -666,6 +666,11 @@ static void *radio_worker(void *arg) {
     if (!frame_buf) return NULL;
 
     uint32_t applied_gen = 0xffffffffu;
+    bool     have_rf = false;
+    uint64_t rf_freq_hz = 0;
+    uint32_t rf_bw_hz = 0;
+    uint32_t rf_rate_hz = 0;
+    bool     rf_mimo = false;
     uint32_t demo_seq = 0;
     uint64_t last_demo_stat = now_us();
 
@@ -681,6 +686,7 @@ static void *radio_worker(void *arg) {
         }
 
         if (c.scan_band != SCAN_OFF) {
+            have_rf = false;
             run_panoramic_sweep(s, c.scan_band, c.gen);
             continue;
         }
@@ -715,12 +721,25 @@ static void *radio_worker(void *arg) {
             continue;
         }
 
-        /* Apply hardware configuration whenever generation changes */
+        /* Apply hardware configuration whenever generation changes.
+         * Skip full PLL retune when only gain/AGC/format changed. */
         if (applied_gen != c.gen) {
-            uint64_t actual_f = c.freq_hz;
-            a9000_set_frequency(s->dev, c.freq_hz, c.bw_hz, &actual_f);
-            a9000_set_rx_mode(s->dev, c.mimo ? A9000_RX_MIMO_2X2 : A9000_RX_SISO_CH0);
-            a9000_set_sample_rate(s->dev, c.rate_hz);
+            bool rf_changed = !have_rf ||
+                              c.freq_hz != rf_freq_hz ||
+                              c.bw_hz != rf_bw_hz ||
+                              c.rate_hz != rf_rate_hz ||
+                              c.mimo != rf_mimo;
+            uint64_t actual_f = s->stat_actual_freq_hz ? s->stat_actual_freq_hz : c.freq_hz;
+            if (rf_changed) {
+                a9000_set_frequency(s->dev, c.freq_hz, c.bw_hz, &actual_f);
+                a9000_set_rx_mode(s->dev, c.mimo ? A9000_RX_MIMO_2X2 : A9000_RX_SISO_CH0);
+                a9000_set_sample_rate(s->dev, c.rate_hz);
+                have_rf = true;
+                rf_freq_hz = c.freq_hz;
+                rf_bw_hz = c.bw_hz;
+                rf_rate_hz = c.rate_hz;
+                rf_mimo = c.mimo;
+            }
             for (uint8_t ch = 0; ch < 2u; ++ch) {
                 if (c.agc[ch]) a9000_set_gain_manual_ch(s->dev, ch, false);
                 else a9000_set_gain_ch(s->dev, ch, &c.gain[ch]);

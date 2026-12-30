@@ -3,6 +3,7 @@
  * Dark RF-instrument chrome matching whitehatgl's WebGL2 canvas palette.
  */
 :root {
+  color-scheme: dark;
   --bg: #0b0e14;
   --chrome: #111620;
   --chrome-2: #161c29;
@@ -166,7 +167,18 @@ select:focus, input[type="number"]:focus {
   cursor: pointer;
   color: var(--text);
 }
-.mini { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); }
+#gainCh0 .chk input { accent-color: var(--cyan); }
+#gainCh1 .chk input { accent-color: var(--pink); }
+.mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+  transition: opacity 0.12s;
+}
+.gain-group.is-agc .mini { opacity: 0.52; }
+.gain-group.is-agc .mini:hover,
+.gain-group.is-agc .mini:focus-within { opacity: 0.92; }
 
 .range-ctrl input[type="range"] {
   width: 78px;
