@@ -7,6 +7,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -30,7 +33,7 @@ jobs:
       - name: Build (strict -Wall -Wextra -Werror)
         run: cmake --build build -j
 
-      - name: Run offline unit & integration tests (C + WASM + Web + Python)
+      - name: Run offline unit & integration tests (C + WASM + Protocols + Web + Python)
         run: ctest --test-dir build --output-on-failure
 
       - name: Verify SoapySDR plugin loads cleanly
@@ -44,7 +47,74 @@ jobs:
           test -f $PWD/stage/usr/local/bin/a9000_scan
           test -f $PWD/stage/usr/local/bin/a9000_web
           test -f $PWD/stage/usr/local/share/a9000-sdr/web/index.html
+          test -f $PWD/stage/usr/local/share/a9000-sdr/web/protocols.js
           node --check gui/web/app.js
           node --check gui/web/dsp.js
+          node --check gui/web/protocols.js
+          node --check examples/a9000_protocol_decode.mjs
           python3 -m py_compile tools/a9000_spectrum.py tools/a9000_plot_scan.py examples/soapy_mimo_beamform.py
           python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ['examples/gnuradio_a9000_siso.grc', 'examples/gnuradio_a9000_mimo_null.grc']]"
+
+  package-deb:
+    needs: build-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config dpkg-dev \
+            libusb-1.0-0-dev libsoapysdr-dev soapysdr-tools \
+            python3 python3-numpy python3-matplotlib nodejs
+
+      - name: Configure & build for Debian package (/usr)
+        run: |
+          cmake -B build-deb -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build-deb -j
+          ctest --test-dir build-deb --output-on-failure
+
+      - name: Build & verify .deb package
+        run: |
+          cd build-deb
+          cpack -G DEB
+          DEB=$(ls a9000-sdr_*.deb)
+          dpkg-deb -I "$DEB"
+          dpkg-deb -c "$DEB"
+          sudo apt-get install -y "./$DEB"
+          SoapySDRUtil --check=a9000
+          a9000_rx -h >/dev/null
+          test -f /usr/share/a9000-sdr/web/index.html
+          test -f /usr/lib/udev/rules.d/99-a9000-sdr.rules
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: a9000-sdr-deb-${{ matrix.arch }}
+          path: build-deb/a9000-sdr_*.deb
+
+      - name: Attach .deb to GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DEB=$(ls build-deb/a9000-sdr_*.deb)
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" "$DEB" --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" "$DEB" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

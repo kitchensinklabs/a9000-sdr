@@ -2,6 +2,25 @@
 
 All notable changes to **a9000-sdr** are documented in this file.
 
+## [0.4.0] — 2026-12-29
+
+### Added
+- **Live 2×2 MIMO Coherent Emitter Table, Polar DoA Sweep `P(θ)` & Click-to-Null (`gui/web/dsp.js`, `a9000_web`):**
+  - Added `computeSubbandWeights()` (closed-form optimal spatial null `w = -R₀₁ / R₁₁` and MRC peak), `computeSpatialSweep()` (73-point MVDR/Capon with 1% diagonal loading + Bartlett delay-and-sum over `-90°..+90°` with selectable `0.35 / 0.50 / 0.75 λ` spacing), and `detectEmitters()` (noise-floor + prominence clustering).
+  - Added Polar DoA Radar SVG semicircle (`#doaRadar`), Live Coherent Emitter Table (`#emitterTable` with 1-click `Pk`/`Null` buttons and duty cycle), and **`Click-to-Null`** mode (`#clickNullBtn` or `Shift+Click` on the spectrum).
+- **Spectral Mask-Triggered SigMF 1.2 Capture ("RF Oscilloscope Trigger"):**
+  - Added `-T <dBFS>`, `-W <lo:hi_MHz>`, `-P <pre>`, `-A <post>`, and `-X <events>` to `a9000_rx` (with 512-pt Hann FFT mask evaluation, circular pre-trigger ring buffer, SISO & 2×2 MIMO support, and SigMF 1.2 `annotations[]` recording trigger sample offset, frequency mask edges, and peak `dBFS`/`Hz`).
+  - Added collapsible **`Trig`** toolbar and live browser ring buffer in `a9000_web` auto-downloading annotated triggered SigMF 1.2 clips.
+- **Protocol-Aware 2.4 / 5 / 6 GHz Activity Monitor & Live Decoders (`gui/web/protocols.js`, `a9000_web`, `examples/a9000_protocol_decode.mjs`):**
+  - Added **`Proto`** drawer in `a9000_web` featuring a clickable **40-Channel BLE Activity Heatmap** (`2402–2480 MHz`, Adv Ch 37/38/39 highlighted) on 2.4 GHz and 20 MHz UNII / 6 GHz PSC grids on 5 & 6 GHz.
+  - Implemented zero-dependency **BLE 1M GFSK Advertising Packet Decoder** (fused NCO + decimation channelizer, integrate-and-dump quadrature discriminator, `0x8E89BED6` sync, unbiased CFO fit, LFSR de-whitening, PDU/AD/Company/MAC parser, and CRC-24 verification with short Mode-1 burst partial MAC recovery — live-verified on over-the-air BLE Ch 37/38 devices).
+  - Implemented **IEEE 802.11a/g/n/ac/ax/be OFDM Preamble & L-SIG Decoder** (20 MHz channelizer, L-STF Schmidl-Cox, L-LTF fine timing & channel/SNR estimate, 64-pt FFT, soft `K=7` Viterbi L-SIG decoding, and HT/VHT/HE/EHT standard detection — live-verified decoding hundreds of real 2.4 GHz & 5 GHz Wi-Fi frames per second).
+  - Implemented fast per-burst modulation classifier (`Wi-Fi OFDM`, `BLE / GFSK`, `802.15.4 / Zigbee`, `CW`, `Wideband / FHSS`) and offline SigMF CLI analyzer [`examples/a9000_protocol_decode.mjs`](examples/a9000_protocol_decode.mjs).
+  - Added 5-part `tests/test_protocols.mjs` offline suite to `ctest` (5/5 test suites passing).
+- **Automated Debian (`.deb`) Packaging & Fresh Live `v0.4.0` Screenshots:**
+  - Added CPack `.deb` configuration in `CMakeLists.txt` (including udev rules, `SoapySDR` module, `pkg-config`, and `gui/web` assets) and a multi-arch (`amd64` + `arm64`) `package-deb` CI job in `.github/workflows/ci.yml` that verifies installation (`dpkg-deb`, `apt-get install`, `SoapySDRUtil --check=a9000`) and attaches `.deb` packages to tagged GitHub Releases.
+  - Captured live `v0.4.0` screenshots (`docs/gui_beamform_live.png`, `docs/gui_protocol_live.png`) and embedded them in `README.md`.
+
 ## [0.3.0] — 2026-12-29
 
 ### Added

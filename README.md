@@ -25,16 +25,30 @@
 Powered by [`whitehatgl`](https://github.com/jstockdale/whitehatrf) (single-context WebGL2 with `R32F` GPU ring waterfalls, 16-tap max-reduction, instanced anti-aliased traces, and automatic Canvas 2D fallback) paired with a 7.5 KiB WebAssembly SIMD128 radix-4 FFT, DC-notch, 2×2 MIMO phased-array beamformer, and cross-spectrum phase/coherence kernel — served directly from a zero-dependency C11 HTTP/WebSocket server linked to `liba9000sdr`.
 
 Highlights of the browser workbench:
-- **Real-Time 2×2 MIMO Phased-Array Beamformer & Null Steerer:** Switch between dual-chain inspection and **Beamform** view with live `Δθ` (`-180°..+180°`) and `|w|` sliders, one-click **`Auto-Peak`** (`+3 dB` coherent combining), **`Auto-Null`** (`>45 dB` interference cancellation), **`Cal 0°`** boresight phase calibration, green steering needle on the polar compass, and per-bin **Cross-Spectrum Phase `∠S₀₁(f)` + Coherence `γ²(f)`** plot.
-- **Lab-Grade Spectrum UX:** One-click SIMD128 **`DC`** notch, interactive hover & click **delta-marker HUD** (`f`, `dBFS`, `Peak`, `M1 Δf / ΔP / integrated band power`), live **Wi-Fi/BLE channel occupancy strip**, and one-click browser **SigMF 1.2 recording (`Rec`)** downloading `.sigmf-data` + `.sigmf-meta` for SISO or 2-channel interleaved MIMO.
+- **Real-Time 2×2 MIMO Phased-Array Beamformer, Polar DoA & Click-to-Null:** Switch between dual-chain inspection and **Beamform** view with live `Δθ` (`-180°..+180°`) and `|w|` sliders, one-click **`Auto-Peak`**, **`Auto-Null`**, **`Cal 0°`**, per-bin **Cross-Spectrum Phase `∠S₀₁(f)` + Coherence `γ²(f)`**, **Polar DoA Radar `P(θ)` (MVDR/Capon + Bartlett)** with selectable `d/λ`, a **Live Coherent Emitter Table** with 1-click `Pk`/`Null` buttons, and **`Click-to-Null`** (`Shift+Click` any emitter on the spectrum to carve an optimal closed-form sub-band spatial null `w = -R₀₁ / R₁₁`).
+- **Protocol-Aware 2.4 / 5 / 6 GHz Activity Monitor & Live Decoders (`Proto`):** Real-time **40-channel BLE Activity Heatmap** (`2402–2480 MHz`, Adv Ch 37/38/39 highlighted; clickable to tune) and 5/6 GHz UNII/PSC channel grids, live **IEEE 802.11a/g/n/ac/ax/be OFDM L-STF/L-LTF/L-SIG Viterbi decoder** (standard, rate, length, SNR, CFO across multiple 20 MHz channels simultaneously), **BLE 1M GFSK Advertising decoder** (DDC + quadrature discriminator + `0x8E89BED6` sync + LFSR de-whitening + PDU/AD/CRC-24 parser), and live burst modulation classifier (`Wi-Fi OFDM`, `BLE / GFSK`, `802.15.4 / Zigbee`, `CW`, `Wideband / FHSS`).
+- **Spectral Mask-Triggered SigMF 1.2 Capture (`Trig`) & Lab Spectrum UX:** Arm a threshold (`dBFS`) and optional frequency mask (`MHz`) with pre/post-trigger burst ring buffers to auto-save annotated SigMF 1.2 clips (`core:label: "spectral-trigger"`), alongside SIMD128 **`DC`** notch, hover/click **delta-marker HUD**, live **channel occupancy strip**, and manual **`Rec`** SigMF capture.
 
-### Phase-Coherent 2×2 MIMO Live View (`WF0 + WF1`)
+### 2×2 MIMO Beamformer, Polar DoA Sweep `P(θ)` & Coherent Emitter Table
+![a9000-sdr Live 2x2 MIMO Beamformer, Polar DoA, and Emitter Table](docs/gui_beamform_live.png)
+*Live 80 MHz 2.4 GHz 2×2 MIMO beamformer (`2442 MHz`, 80 MSps/ch, `1,366 bursts/s`, `22.38 MB/s`, `drop 0`) showing Steered Beam vs WF0 reference, Cross-Spectrum Phase `∠S₀₁(f)` + Coherence `γ²(f)`, Polar DoA Radar (`MVDR` + `Bartlett`), and live Coherent Emitter Table with 1-click `Pk`/`Null` steering.*
+
+### Protocol-Aware Activity Monitor (40-Channel BLE Heatmap + Live 802.11 OFDM / BLE Decoder)
+![a9000-sdr Live Protocol Monitor with 40-Ch BLE Heatmap and Wi-Fi Decoder](docs/gui_protocol_live.png)
+*Live 80 MHz 2.4 GHz full-ISM reception (`2442 MHz`, 80 MSps, `1,316 bursts/s`, `drop 0`) with the `Proto` drawer open: live `Wi-Fi OFDM (802.11)` classifier, all 40 BLE channels (`2402–2480 MHz`, Adv Ch 37/38/39 in amber), and real-time decoded 802.11a/g/n/ac/ax OFDM frames.*
+
+<details>
+<summary><strong>Additional Live GUI Views (Dual-Chain MIMO Inspector &amp; 5 GHz SISO)</strong></summary>
+
+#### Phase-Coherent 2×2 MIMO Inspector (`WF0 + WF1`)
 ![a9000-sdr Live 2x2 MIMO WebGL2/WASM GUI](docs/gui_mimo_live.png)
-*Live phase-coherent 2×2 MIMO reception (`2437 MHz`, 40 MSps/ch, `1,316 bursts/s`, `21.56 MB/s`, `drop 0`) showing overlaid dual-chain spectrum, dual scrolling waterfalls, dual IQ constellations, and live zero-lag phase coherence compass (`|ρ(0)|`, `Δφ`, and `[-6..+6]` lag profile).*
+*Dual-chain spectrum, dual scrolling waterfalls, dual IQ constellations, and live zero-lag phase coherence compass (`|ρ(0)|`, `Δφ`, `[-6..+6]` lag profile).*
 
-### Wideband 5 GHz SISO Live View (Spectrum + Peak Hold + Time-Domain I/Q + Constellation)
+#### Wideband 5 GHz SISO Live View (`5210 MHz`, 80 MHz UNII-1)
 ![a9000-sdr Live 5 GHz SISO WebGL2/WASM GUI](docs/gui_siso_live.png)
-*Live 80 MHz 5 GHz UNII-1 capture (`5210 MHz`, 80 MSps `CS16`, `1,316 bursts/s`, `drop 0`) with live cyan average + amber Peak Hold, scrolling waterfall, time-domain I/Q waveform, and additive IQ constellation.*
+*Live 80 MHz 5 GHz UNII-1 capture with live cyan average + amber Peak Hold, scrolling waterfall, time-domain I/Q waveform, and additive IQ constellation.*
+
+</details>
 
 ---
 
@@ -120,12 +134,17 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
-*(Pre-assembled `src/a9000_hook_bin.h` and prebuilt `gui/web/` WebGL2/WASM assets are checked in, so zero RISC-V or Node/npm tools are required to build or run. `ctest` executes four offline suites — C decoder/channel/API tests, WASM-SIMD128 DSP tests, HTTP/WebSocket server integration tests against `a9000_web -D`, and Python tool tests. See [CONTRIBUTING.md](CONTRIBUTING.md) if modifying the firmware hook or WASM kernel.)*
+*(Pre-assembled `src/a9000_hook_bin.h` and prebuilt `gui/web/` WebGL2/WASM assets are checked in, so zero RISC-V or Node/npm tools are required to build or run. `ctest` executes five offline suites — C decoder/channel/API tests, WASM-SIMD128 DSP & MIMO DoA/Click-to-Null tests, BLE GFSK & 802.11 OFDM protocol decoder tests, HTTP/WebSocket server integration tests against `a9000_web -D`, and Python tool tests. See [CONTRIBUTING.md](CONTRIBUTING.md) if modifying the firmware hook or WASM kernel.)*
 
-Install system-wide (`liba9000sdr`, `pkg-config`, CLI tools, web assets, and SoapySDR module):
+Install system-wide (`liba9000sdr`, `pkg-config`, CLI tools, web assets, udev rules, and SoapySDR module) or build a local `.deb` package (pre-built `amd64` and `arm64` `.deb` packages are also attached to every tagged GitHub Release):
 ```bash
 sudo cmake --install build
 pkg-config --cflags --libs a9000sdr
+
+# Or build & install a Debian/Ubuntu .deb package:
+cmake -B build-deb -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build-deb -j && (cd build-deb && cpack -G DEB)
+sudo apt install ./build-deb/a9000-sdr_*.deb
 ```
 
 ---
@@ -176,6 +195,14 @@ A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
   -M -m -f 2442 -b 80 -s 80 -g 2,3,4 -G 2,3,4 -F cf32 -n 200 -S -o mimo_24g
 
+# Spectral mask-triggered SigMF 1.2 capture ("RF oscilloscope trigger", SISO or -M MIMO)
+# Captures 8 pre-trigger + 24 post-trigger bursts whenever BLE Ch 39 (2478-2482 MHz) exceeds -42 dBFS
+A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
+  -f 2442 -b 80 -s 80 -g 2,4,6 -T -42 -W 2478:2482 -P 8 -A 24 -X 3 -n 0 -o ble39_trig
+
+# Offline BLE GFSK + 802.11 OFDM L-SIG protocol analysis on any recorded SigMF 1.2 capture
+node examples/a9000_protocol_decode.mjs ble39_trig_trig001.sigmf-meta
+
 # Sub-MHz / BLE Ch 37 hybrid LO + digital NCO tuning (1 Hz continuous resolution)
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
   -f 2402.0 -b 80 -s 80 -g 2,3,4 -F cs16 -n 100 -S -o ble_ch37.cs16
@@ -203,6 +230,7 @@ Ready-to-open GNU Radio Companion 3.10 flowgraphs are included in [`examples/`](
 - [`examples/gnuradio_a9000_siso.grc`](examples/gnuradio_a9000_siso.grc) — Wideband SISO spectrum + waterfall sink
 - [`examples/gnuradio_a9000_mimo_null.grc`](examples/gnuradio_a9000_mimo_null.grc) — Interactive 2×2 MIMO phase/amplitude null steerer
 - [`examples/soapy_mimo_beamform.py`](examples/soapy_mimo_beamform.py) — CLI 2×2 MIMO coherence, Auto-Peak, and Auto-Null demonstration
+- [`examples/a9000_protocol_decode.mjs`](examples/a9000_protocol_decode.mjs) — Offline SigMF 1.2 BLE 1M GFSK + IEEE 802.11 OFDM L-SIG protocol analyzer
 
 ---
 

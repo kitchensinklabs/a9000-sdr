@@ -234,4 +234,48 @@ const dsp = new A9000Dsp();
   assert.ok(Math.abs(xsCal.phaseDeg[kB] - (-150.0)) < 1.0, `Expected -150 deg after cal, got ${xsCal.phaseDeg[kB]}`);
 }
 
+// 9. MVDR Polar DoA Sweep, Coherent Emitter Clustering & Selective Click-to-Null
+{
+  dsp.setFftSize(1024);
+  dsp.resetHold();
+  const N = 2048;
+  // Emitter A at bin +160 arriving at +30 deg bearing -> phi = 2*pi*0.5*sin(30 deg) = +90 deg
+  // Emitter B at bin -180 arriving at -45 deg bearing -> phi = 2*pi*0.5*sin(-45 deg) = -127.3 deg
+  const phA = (90.0 * Math.PI) / 180.0;
+  const phB = (-127.28 * Math.PI) / 180.0;
+  const c0 = new Int16Array(N * 2);
+  const c1 = new Int16Array(N * 2);
+  for (let i = 0; i < N; i++) {
+    const fA = (2 * Math.PI * 160 * i) / 1024;
+    const fB = (2 * Math.PI * -180 * i) / 1024;
+    // Asymmetric amplitude on A (ch0 = 1.2 * ch1) to test optimal |w| amplitude nulling
+    c0[2 * i]     = Math.round(9000 * Math.cos(fA + phA) + 6000 * Math.cos(fB + phB));
+    c0[2 * i + 1] = Math.round(9000 * Math.sin(fA + phA) + 6000 * Math.sin(fB + phB));
+    c1[2 * i]     = Math.round(7500 * Math.cos(fA)       + 6000 * Math.cos(fB));
+    c1[2 * i + 1] = Math.round(7500 * Math.sin(fA)       + 6000 * Math.sin(fB));
+  }
+  const b0 = new Uint8Array(c0.buffer);
+  const b1 = new Uint8Array(c1.buffer);
+  const sp0 = dsp.computeSpectrum(b0, N, false, 0, 1.0);
+  dsp.computeCrossSpectrum(b0, b1, N, false, 0.0, 1.0);
+
+  const ems = dsp.detectEmitters(sp0.avgDb, 2402e6, 80e6 / 1024, 0.0, 0.5, 6, 2);
+  assert.equal(ems.length, 2, `Expected 2 clustered emitters, got ${ems.length}`);
+  const emA = ems[0]; // stronger emitter at +160
+  assert.ok(Math.abs(emA.peakBin - (512 + 160)) <= 1, `Expected emitter A near bin 672, got ${emA.peakBin}`);
+  assert.ok(Math.abs(emA.doaDeg - 30.0) < 2.0, `Expected DoA +30 deg for A, got ${emA.doaDeg.toFixed(1)}`);
+
+  // MVDR sweep restricted to emitter A's subband must peak near +30 deg
+  const swA = dsp.computeSpatialSweep(emA.binLo, emA.binHi, 0.5, 0.0, 73);
+  assert.ok(Math.abs(swA.peakAngleDeg - 30.0) < 3.0, `Expected MVDR peak ~+30 deg, got ${swA.peakAngleDeg}`);
+
+  // Selective Click-to-Null on emitter A must crush A by >40 dB while preserving B!
+  const wA = dsp.computeSubbandWeights(emA.peakBin, 4, 0.0);
+  const nulA = dsp.computeBeamform(b0, b1, N, false, wA.thetaNullDeg, wA.ampNull, 1.0);
+  const cancelA = sp0.instantDb[512 + 160] - nulA.instantDb[512 + 160];
+  const deltaB  = Math.abs(sp0.instantDb[512 - 180] - nulA.instantDb[512 - 180]);
+  assert.ok(cancelA > 40.0, `Expected >40 dB selective null on A, got ${cancelA.toFixed(1)} dB`);
+  assert.ok(deltaB < 4.0, `Expected emitter B preserved (<4 dB change), got ${deltaB.toFixed(1)} dB`);
+}
+
 console.log('All a9000-sdr WASM-SIMD128 DSP unit tests passed.');

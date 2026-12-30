@@ -67,9 +67,79 @@ static const char *sigmf_datatype(a9000_format_t fmt) {
     }
 }
 
+#define TRIG_FFT_N 512u
+
+static void trig_fft512(float *re, float *im) {
+    for (uint32_t i = 1u, j = 0u; i < TRIG_FFT_N; ++i) {
+        uint32_t bit = TRIG_FFT_N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            float tr = re[i]; re[i] = re[j]; re[j] = tr;
+            float ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+    for (uint32_t len = 2u; len <= TRIG_FFT_N; len <<= 1) {
+        double ang = -2.0 * M_PI / (double)len;
+        float wr = (float)cos(ang), wi = (float)sin(ang);
+        for (uint32_t i = 0u; i < TRIG_FFT_N; i += len) {
+            float cr = 1.0f, ci = 0.0f;
+            for (uint32_t j = 0u; j < (len >> 1); ++j) {
+                uint32_t a = i + j, b = a + (len >> 1);
+                float vr = re[b] * cr - im[b] * ci;
+                float vi = re[b] * ci + im[b] * cr;
+                re[b] = re[a] - vr; im[b] = im[a] - vi;
+                re[a] += vr;        im[a] += vi;
+                float nr = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = nr;
+            }
+        }
+    }
+}
+
 struct ch_accum {
     double sum_i, sum_q, sum_i2, sum_q2;
     double peak_abs;
+};
+
+struct trig_state {
+    bool     enabled;
+    double   thresh_dbfs;
+    double   mask_lo_hz;
+    double   mask_hi_hz;
+    uint32_t pre_bursts;
+    uint32_t post_bursts;
+    uint32_t max_events;
+    uint32_t events_saved;
+    uint64_t freq_hz;
+    uint32_t rate_hz;
+    uint32_t bw_hz;
+    bool     use_gain0, use_gain1;
+    a9000_gain_t gain0, gain1;
+    const char *base_path;
+    size_t   base_len;
+
+    /* Circular pre-trigger ring (each slot = burst_bytes) */
+    uint8_t *ring;
+    size_t   burst_bytes;
+    uint32_t ring_head;
+    uint32_t ring_count;
+
+    /* Active post-trigger capture */
+    bool     capturing;
+    FILE    *clip_fp;
+    char     clip_data_path[512];
+    char     clip_meta_path[512];
+    char     clip_iso[32];
+    uint32_t post_rem;
+    uint32_t clip_bursts;
+    uint64_t clip_samples;
+    uint64_t trig_sample_start;
+    double   trig_peak_dbfs;
+    double   trig_peak_freq_hz;
+    float    hann[TRIG_FFT_N];
+    double   hann_sum;
 };
 
 struct rx_writer {
@@ -87,6 +157,7 @@ struct rx_writer {
     double         xcorr_im;     /* sum(q0*i1 - i0*q1) */
     uint64_t       write_bytes;
     int            write_err;
+    struct trig_state trig;
 };
 
 static inline void read_iq(const void *base, a9000_format_t fmt, size_t k,
@@ -106,6 +177,130 @@ static inline void read_iq(const void *base, a9000_format_t fmt, size_t k,
     }
 }
 
+static void trig_eval_burst(const struct rx_writer *w, const uint8_t *ch0,
+                            size_t num_samples, double *peak_db_out, double *peak_hz_out) {
+    const struct trig_state *t = &w->trig;
+    const uint32_t N = TRIG_FFT_N;
+    float re[TRIG_FFT_N], im[TRIG_FFT_N];
+    double fs_scale = (w->fmt == A9000_FMT_CF32) ? 1.0 :
+                      (w->fmt == A9000_FMT_CS8)  ? 128.0 :
+                      (w->fmt == A9000_FMT_RAW14) ? 8192.0 : 32768.0;
+    double inv_fs = 1.0 / fs_scale;
+    double mi = 0.0, mq = 0.0;
+    uint32_t use_n = (num_samples < N) ? (uint32_t)num_samples : N;
+    for (uint32_t k = 0; k < use_n; ++k) {
+        double i0 = 0.0, q0 = 0.0;
+        read_iq(ch0, w->fmt, k, &i0, &q0);
+        mi += i0; mq += q0;
+    }
+    mi /= (double)use_n; mq /= (double)use_n;
+    for (uint32_t k = 0; k < N; ++k) {
+        if (k < use_n) {
+            double i0 = 0.0, q0 = 0.0;
+            read_iq(ch0, w->fmt, k, &i0, &q0);
+            re[k] = (float)((i0 - mi) * inv_fs) * t->hann[k];
+            im[k] = (float)((q0 - mq) * inv_fs) * t->hann[k];
+        } else {
+            re[k] = 0.0f; im[k] = 0.0f;
+        }
+    }
+    trig_fft512(re, im);
+
+    double start_hz = (double)t->freq_hz - 0.5 * (double)t->rate_hz;
+    double step_hz  = (double)t->rate_hz / (double)N;
+    double norm = 1.0 / (t->hann_sum * t->hann_sum);
+    double best_p = 0.0;
+    uint32_t best_k = N / 2u;
+    for (uint32_t k = 2u; k < N - 2u; ++k) {
+        double f_hz = start_hz + (double)k * step_hz;
+        if (t->mask_hi_hz > t->mask_lo_hz) {
+            if (f_hz < t->mask_lo_hz || f_hz > t->mask_hi_hz) continue;
+        } else {
+            if (k >= (N / 2u - 2u) && k <= (N / 2u + 2u)) continue; /* skip DC */
+        }
+        uint32_t idx = (k + (N / 2u)) & (N - 1u);
+        double p = ((double)re[idx] * re[idx] + (double)im[idx] * im[idx]) * norm;
+        if (p > best_p) { best_p = p; best_k = k; }
+    }
+    *peak_db_out = (best_p > 1e-15) ? (10.0 * log10(best_p)) : -150.0;
+    *peak_hz_out = start_hz + (double)best_k * step_hz;
+}
+
+static void trig_finish_clip(struct rx_writer *w) {
+    struct trig_state *t = &w->trig;
+    if (t->clip_fp) { fclose(t->clip_fp); t->clip_fp = NULL; }
+    FILE *fm = fopen(t->clip_meta_path, "w");
+    if (fm) {
+        double lo_hz = (t->mask_hi_hz > t->mask_lo_hz) ? t->mask_lo_hz
+                       : ((double)t->freq_hz - 0.5 * (double)t->bw_hz);
+        double hi_hz = (t->mask_hi_hz > t->mask_lo_hz) ? t->mask_hi_hz
+                       : ((double)t->freq_hz + 0.5 * (double)t->bw_hz);
+        fprintf(fm,
+            "{\n"
+            "  \"global\": {\n"
+            "    \"core:datatype\": \"%s\",\n"
+            "    \"core:sample_rate\": %u,\n"
+            "    \"core:num_channels\": %u,\n"
+            "    \"core:version\": \"1.2.0\",\n"
+            "    \"core:hw\": \"Netgear Nighthawk A9000 (MediaTek MT7925U Connac 3)\",\n"
+            "    \"core:recorder\": \"a9000_rx\",\n"
+            "    \"core:description\": \"Spectral-triggered %s capture (%u bursts, peak %.1f dBFS @ %.2f MHz)\",\n"
+            "    \"a9000:rf_bandwidth_hz\": %u,\n"
+            "    \"a9000:burst_count\": %u,\n"
+            "    \"a9000:agc\": [%s, %s],\n"
+            "    \"a9000:gain\": [[%u, %u, %u], [%u, %u, %u]]\n"
+            "  },\n"
+            "  \"captures\": [\n"
+            "    {\n"
+            "      \"core:sample_start\": 0,\n"
+            "      \"core:frequency\": %llu,\n"
+            "      \"core:datetime\": \"%s\"\n"
+            "    }\n"
+            "  ],\n"
+            "  \"annotations\": [\n"
+            "    {\n"
+            "      \"core:sample_start\": %llu,\n"
+            "      \"core:sample_count\": %u,\n"
+            "      \"core:freq_lower_edge\": %.0f,\n"
+            "      \"core:freq_upper_edge\": %.0f,\n"
+            "      \"core:label\": \"spectral-trigger\",\n"
+            "      \"a9000:trigger_threshold_dbfs\": %.2f,\n"
+            "      \"a9000:trigger_peak_dbfs\": %.2f,\n"
+            "      \"a9000:trigger_peak_freq_hz\": %.0f\n"
+            "    }\n"
+            "  ]\n"
+            "}\n",
+            sigmf_datatype(w->fmt),
+            t->rate_hz,
+            w->mimo ? 2u : 1u,
+            w->mimo ? "2x2 MIMO" : "SISO",
+            t->clip_bursts, t->trig_peak_dbfs, t->trig_peak_freq_hz / 1e6,
+            t->bw_hz,
+            t->clip_bursts,
+            t->use_gain0 ? "false" : "true",
+            t->use_gain1 ? "false" : "true",
+            t->gain0.lna, t->gain0.lpf, t->gain0.digital,
+            t->gain1.lna, t->gain1.lpf, t->gain1.digital,
+            (unsigned long long)t->freq_hz,
+            t->clip_iso,
+            (unsigned long long)t->trig_sample_start,
+            w->mimo ? A9000_MIMO_BURST_SAMPLES : A9000_BURST_SAMPLES,
+            lo_hz, hi_hz,
+            t->thresh_dbfs,
+            t->trig_peak_dbfs,
+            t->trig_peak_freq_hz);
+        fclose(fm);
+    }
+    t->events_saved++;
+    fprintf(stderr,
+            "[a9000_rx] Trigger #%u saved: '%s' (%u bursts, peak %.1f dBFS @ %.2f MHz)\n",
+            t->events_saved, t->clip_data_path, t->clip_bursts,
+            t->trig_peak_dbfs, t->trig_peak_freq_hz / 1e6);
+    t->capturing = false;
+    t->ring_count = 0;
+    t->ring_head = 0;
+}
+
 static int rx_cb(const void *samples, size_t num_samples,
                  const a9000_burst_meta_t *meta, void *user_data) {
     struct rx_writer *w = (struct rx_writer *)user_data;
@@ -113,7 +308,93 @@ static int rx_cb(const void *samples, size_t num_samples,
     const uint8_t *ch0 = (const uint8_t *)samples;
     const uint8_t *ch1 = (meta && meta->num_channels == 2u) ? (ch0 + nbytes_ch) : NULL;
 
-    if (w->fp_ch0) {
+    if (w->trig.enabled) {
+        struct trig_state *t = &w->trig;
+        const size_t bps = bytes_per_sample(w->fmt);
+        const size_t bbytes = ch1 ? (nbytes_ch * 2u) : nbytes_ch;
+        const uint8_t *src = ch0;
+        if (ch1 && w->interleave_buf) {
+            for (size_t k = 0; k < num_samples; ++k) {
+                memcpy(w->interleave_buf + (2u * k) * bps,      ch0 + k * bps, bps);
+                memcpy(w->interleave_buf + (2u * k + 1u) * bps, ch1 + k * bps, bps);
+            }
+            src = w->interleave_buf;
+        }
+        if (t->capturing) {
+            if (t->clip_fp && fwrite(src, 1, bbytes, t->clip_fp) != bbytes) {
+                w->write_err = errno ? errno : EIO;
+                trig_finish_clip(w);
+                return 1;
+            }
+            w->write_bytes += bbytes;
+            t->clip_bursts++;
+            t->clip_samples += num_samples;
+            if (t->post_rem > 0u) t->post_rem--;
+            if (t->post_rem == 0u) {
+                trig_finish_clip(w);
+                if (t->max_events > 0u && t->events_saved >= t->max_events) return 1;
+            }
+        } else {
+            double pk_db = -150.0, pk_hz = (double)t->freq_hz;
+            trig_eval_burst(w, ch0, num_samples, &pk_db, &pk_hz);
+            if (pk_db >= t->thresh_dbfs) {
+                unsigned idx = t->events_saved + 1u;
+                snprintf(t->clip_data_path, sizeof(t->clip_data_path),
+                         "%.*s_trig%03u.sigmf-data", (int)t->base_len, t->base_path, idx);
+                snprintf(t->clip_meta_path, sizeof(t->clip_meta_path),
+                         "%.*s_trig%03u.sigmf-meta", (int)t->base_len, t->base_path, idx);
+                time_t now_s = time(NULL);
+                struct tm gtm;
+                gmtime_r(&now_s, &gtm);
+                strftime(t->clip_iso, sizeof(t->clip_iso), "%Y-%m-%dT%H:%M:%SZ", &gtm);
+                t->clip_fp = fopen(t->clip_data_path, "wb");
+                if (!t->clip_fp) {
+                    w->write_err = errno ? errno : EIO;
+                    return 1;
+                }
+                t->clip_bursts = 0;
+                t->clip_samples = 0;
+                /* Flush pre-trigger ring oldest -> newest */
+                if (t->ring && t->pre_bursts > 0u && t->ring_count > 0u) {
+                    uint32_t start_slot = (t->ring_count < t->pre_bursts)
+                        ? 0u : t->ring_head;
+                    for (uint32_t i = 0u; i < t->ring_count; ++i) {
+                        uint32_t slot = (start_slot + i) % t->pre_bursts;
+                        if (fwrite(t->ring + (size_t)slot * t->burst_bytes, 1, bbytes, t->clip_fp) != bbytes) {
+                            w->write_err = errno ? errno : EIO;
+                            trig_finish_clip(w);
+                            return 1;
+                        }
+                        w->write_bytes += bbytes;
+                        t->clip_bursts++;
+                        t->clip_samples += num_samples;
+                    }
+                }
+                t->trig_sample_start = t->clip_samples;
+                t->trig_peak_dbfs = pk_db;
+                t->trig_peak_freq_hz = pk_hz;
+                /* Write triggering burst itself */
+                if (fwrite(src, 1, bbytes, t->clip_fp) != bbytes) {
+                    w->write_err = errno ? errno : EIO;
+                    trig_finish_clip(w);
+                    return 1;
+                }
+                w->write_bytes += bbytes;
+                t->clip_bursts++;
+                t->clip_samples += num_samples;
+                t->post_rem = t->post_bursts;
+                t->capturing = true;
+                if (t->post_rem == 0u) {
+                    trig_finish_clip(w);
+                    if (t->max_events > 0u && t->events_saved >= t->max_events) return 1;
+                }
+            } else if (t->ring && t->pre_bursts > 0u) {
+                memcpy(t->ring + (size_t)t->ring_head * t->burst_bytes, src, bbytes);
+                t->ring_head = (t->ring_head + 1u) % t->pre_bursts;
+                if (t->ring_count < t->pre_bursts) t->ring_count++;
+            }
+        }
+    } else if (w->fp_ch0) {
         if (w->sigmf_interleave && ch1 && w->interleave_buf) {
             const size_t bps = bytes_per_sample(w->fmt);
             for (size_t k = 0; k < num_samples; ++k) {
@@ -222,6 +503,12 @@ static void usage(const char *prog) {
         "                    In -M mode, writes Ch0 to <path> and Ch1 to <path>.ch1\n"
         "  -m                Write SigMF 1.2 dataset (<path>.sigmf-data + <path>.sigmf-meta)\n"
         "                    (in -M mode, interleaves Ch0/Ch1 with core:num_channels = 2)\n"
+        "  -T <dBFS>         Arm spectral mask-triggered SigMF capture (RF oscilloscope trigger)\n"
+        "                    Saves <path>_trigNNN.sigmf-data/.sigmf-meta with trigger annotation\n"
+        "  -W <lo:hi_MHz>    Optional trigger frequency mask window (e.g. 2478:2482 for BLE Ch 39)\n"
+        "  -P <bursts>       Pre-trigger ring buffer bursts saved before trigger (default: 8)\n"
+        "  -A <bursts>       Post-trigger bursts saved after trigger (default: 24)\n"
+        "  -X <events>       Number of triggered clips to capture (default: 1; 0 = continuous)\n"
         "  -w <fw_dir>       Directory containing MT7925 stock firmware .bin files\n"
         "  -d <index>        Device index if multiple adapters are attached (default: 0)\n"
         "  -R                Force firmware reload (WFSYS reset) on open\n"
@@ -241,13 +528,18 @@ int main(int argc, char **argv) {
     a9000_gain_t gain0 = {0, 0, 0}, gain1 = {0, 0, 0};
     const char *out_path = NULL;
     bool sigmf = false;
+    bool trig_en = false;
+    double trig_thresh_db = -45.0;
+    double trig_lo_mhz = 0.0, trig_hi_mhz = 0.0;
+    uint32_t trig_pre = 8u, trig_post = 24u, trig_max_events = 1u;
+    bool explicit_n = false;
     const char *fw_dir = NULL;
     int dev_idx = 0;
     bool force_reload = false;
     bool do_stats = false;
 
     int opt;
-    while ((opt = getopt(argc, argv, "f:b:s:MF:n:g:G:o:mw:d:RSh")) != -1) {
+    while ((opt = getopt(argc, argv, "f:b:s:MF:n:g:G:o:mT:W:P:A:X:w:d:RSh")) != -1) {
         switch (opt) {
         case 'f': freq_mhz = atof(optarg); break;
         case 'b': bw_mhz = atof(optarg); break;
@@ -263,7 +555,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
             break;
-        case 'n': num_bursts = (uint32_t)strtoul(optarg, NULL, 10); break;
+        case 'n': num_bursts = (uint32_t)strtoul(optarg, NULL, 10); explicit_n = true; break;
         case 'g':
             if (!parse_gain(optarg, &gain0)) {
                 fprintf(stderr, "Invalid manual gain '%s' (expected lna,lpf,dig with 0..5,0..8,0..12)\n",
@@ -282,6 +574,16 @@ int main(int argc, char **argv) {
             break;
         case 'o': out_path = optarg; break;
         case 'm': sigmf = true; break;
+        case 'T': trig_en = true; sigmf = true; trig_thresh_db = atof(optarg); break;
+        case 'W':
+            if (sscanf(optarg, "%lf:%lf", &trig_lo_mhz, &trig_hi_mhz) != 2 || trig_hi_mhz <= trig_lo_mhz) {
+                fprintf(stderr, "Invalid trigger mask '%s' (expected lo_MHz:hi_MHz, e.g. 2478:2482)\n", optarg);
+                return 2;
+            }
+            break;
+        case 'P': trig_pre = (uint32_t)strtoul(optarg, NULL, 10); if (trig_pre > 256u) trig_pre = 256u; break;
+        case 'A': trig_post = (uint32_t)strtoul(optarg, NULL, 10); break;
+        case 'X': trig_max_events = (uint32_t)strtoul(optarg, NULL, 10); break;
         case 'w': fw_dir = optarg; break;
         case 'd': dev_idx = atoi(optarg); break;
         case 'R': force_reload = true; break;
@@ -292,6 +594,7 @@ int main(int argc, char **argv) {
             return (opt == 'h') ? 0 : 2;
         }
     }
+    if (trig_en && !explicit_n) num_bursts = 0u; /* continuous until trigger events captured */
 
     uint32_t rate_hz = (uint32_t)llround(rate_msps * 1e6);
     bool rate_ok = mimo
@@ -309,15 +612,30 @@ int main(int argc, char **argv) {
     char *sigmf_data_path = NULL;
     char *sigmf_meta_path = NULL;
     uint8_t *interleave_buf = NULL;
+    uint8_t *trig_ring = NULL;
+    size_t trig_base_len = 0;
     bool stdout_mimo = false;
     if (sigmf && (!out_path || strcmp(out_path, "-") == 0)) {
-        fprintf(stderr, "SigMF mode (-m) requires a file output path via -o <base>\n");
+        fprintf(stderr, "SigMF / Trigger mode (-m / -T) requires a file output path via -o <base>\n");
         return 2;
     }
     if (out_path) {
         if (strcmp(out_path, "-") == 0) {
             fp_ch0 = stdout;
             stdout_mimo = mimo;
+        } else if (trig_en) {
+            trig_base_len = strlen(out_path);
+            if (trig_base_len > 11 && strcmp(out_path + trig_base_len - 11, ".sigmf-data") == 0) trig_base_len -= 11;
+            else if (trig_base_len > 11 && strcmp(out_path + trig_base_len - 11, ".sigmf-meta") == 0) trig_base_len -= 11;
+            if (mimo) {
+                interleave_buf = malloc(A9000_MIMO_BURST_SAMPLES * 2u * bytes_per_sample(fmt));
+                if (!interleave_buf) return 1;
+            }
+            size_t bbytes = (mimo ? (A9000_MIMO_BURST_SAMPLES * 2u) : A9000_BURST_SAMPLES) * bytes_per_sample(fmt);
+            if (trig_pre > 0u) {
+                trig_ring = calloc(trig_pre, bbytes);
+                if (!trig_ring) { free(interleave_buf); return 1; }
+            }
         } else if (sigmf) {
             size_t blen = strlen(out_path);
             if (blen > 11 && strcmp(out_path + blen - 11, ".sigmf-data") == 0) blen -= 11;
@@ -451,6 +769,35 @@ int main(int argc, char **argv) {
     w.fmt = fmt;
     w.mimo = mimo;
     w.compute_stats = do_stats;
+    if (trig_en) {
+        w.trig.enabled = true;
+        w.trig.thresh_dbfs = trig_thresh_db;
+        w.trig.mask_lo_hz = trig_lo_mhz * 1e6;
+        w.trig.mask_hi_hz = trig_hi_mhz * 1e6;
+        w.trig.pre_bursts = trig_pre;
+        w.trig.post_bursts = trig_post;
+        w.trig.max_events = trig_max_events;
+        w.trig.freq_hz = actual_freq;
+        w.trig.rate_hz = a9000_get_sample_rate(dev);
+        w.trig.bw_hz = a9000_get_bandwidth(dev);
+        w.trig.use_gain0 = use_gain0; w.trig.use_gain1 = use_gain1;
+        w.trig.gain0 = gain0; w.trig.gain1 = gain1;
+        w.trig.base_path = out_path;
+        w.trig.base_len = trig_base_len;
+        w.trig.ring = trig_ring;
+        w.trig.burst_bytes = (mimo ? (A9000_MIMO_BURST_SAMPLES * 2u) : A9000_BURST_SAMPLES) * bytes_per_sample(fmt);
+        w.trig.hann_sum = 0.0;
+        for (uint32_t k = 0; k < TRIG_FFT_N; ++k) {
+            float hw = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * (float)k / (float)TRIG_FFT_N));
+            w.trig.hann[k] = hw;
+            w.trig.hann_sum += hw;
+        }
+        fprintf(stderr,
+                "[a9000_rx] Spectral trigger ARMED: thresh=%.1f dBFS, mask=%s, pre=%u, post=%u, events=%u%s\n",
+                trig_thresh_db,
+                (trig_hi_mhz > trig_lo_mhz) ? "windowed" : "full-band",
+                trig_pre, trig_post, trig_max_events, trig_max_events == 0 ? " (continuous)" : "");
+    }
 
     char start_iso[32] = "1970-01-01T00:00:00Z";
     if (sigmf) {
@@ -467,7 +814,11 @@ int main(int argc, char **argv) {
     uint64_t dt_us = now_us() - t0;
     double dt_s = (dt_us > 0) ? ((double)dt_us / 1e6) : 1e-6;
 
-    if (sigmf && sigmf_meta_path && !w.write_err) {
+    if (w.trig.enabled && w.trig.capturing) {
+        trig_finish_clip(&w);
+    }
+
+    if (sigmf && !trig_en && sigmf_meta_path && !w.write_err) {
         FILE *fm = fopen(sigmf_meta_path, "w");
         if (fm) {
             fprintf(fm,
@@ -564,5 +915,6 @@ cleanup:
     free(sigmf_data_path);
     free(sigmf_meta_path);
     free(interleave_buf);
+    free(trig_ring);
     return (rc == A9000_OK) ? 0 : 1;
 }

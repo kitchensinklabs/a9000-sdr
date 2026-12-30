@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(a9000-sdr VERSION 0.3.0 LANGUAGES C CXX)
+project(a9000-sdr VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -77,6 +77,8 @@ if(BUILD_TESTS)
     if(NODE_EXECUTABLE)
         add_test(NAME test_wasm_dsp
                  COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wasm_dsp.mjs)
+        add_test(NAME test_protocols
+                 COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_protocols.mjs)
         add_test(NAME test_web_server
                  COMMAND ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_web_server.mjs $<TARGET_FILE:a9000_web>)
     endif()
@@ -113,3 +115,20 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/a9000sdr.pc
 )
 install(PROGRAMS tools/a9000_spectrum.py tools/a9000_plot_scan.py DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY gui/web/ DESTINATION ${CMAKE_INSTALL_DATADIR}/a9000-sdr/web)
+install(FILES udev/99-a9000-sdr.rules DESTINATION lib/udev/rules.d)
+
+# CPack Debian (.deb) packaging
+set(CPACK_PACKAGE_NAME "a9000-sdr")
+set(CPACK_PACKAGE_VENDOR "Kitchen Sink Labs")
+set(CPACK_PACKAGE_CONTACT "Kitchen Sink Labs <engineering@kitchensinklabs.com>")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/kitchensinklabs/a9000-sdr")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Tri-band 2x2 MIMO wideband SDR driver, SoapySDR plugin, and WebGL2 analyzer for Netgear Nighthawk A9000 (MT7925U)")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_GENERATOR "DEB")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION "hamradio")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "python3, python3-numpy, python3-matplotlib")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+include(CPack)

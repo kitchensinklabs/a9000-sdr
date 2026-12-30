@@ -6,6 +6,7 @@
 import { Workspace } from './whitehatgl.js';
 import { Canvas2DWorkspace } from './fallback2d.js';
 import { A9000Dsp } from './dsp.js';
+import { ProtocolMonitor } from './protocols.js';
 
 const BIN_MAGIC      = 0x39414951;
 const MSG_IQ_BURST   = 1;
@@ -68,7 +69,26 @@ const ui = {
   resetHoldBtn: $('resetHoldBtn'),
   pauseBtn: $('pauseBtn'),
   recBtn: $('recBtn'),
+  trigBtn: $('trigBtn'),
+  protoBtn: $('protoBtn'),
   snapBtn: $('snapBtn'),
+  trigBar: $('trigBar'),
+  trigDb: $('trigDb'),
+  trigLo: $('trigLo'),
+  trigHi: $('trigHi'),
+  trigPre: $('trigPre'),
+  trigPost: $('trigPost'),
+  trigArmBtn: $('trigArmBtn'),
+  trigStatus: $('trigStatus'),
+  protoPanel: $('protoPanel'),
+  protoClassBadge: $('protoClassBadge'),
+  protoMeta: $('protoMeta'),
+  protoCounts: $('protoCounts'),
+  protoMapTitle: $('protoMapTitle'),
+  protoChanGrid: $('protoChanGrid'),
+  protoLog: $('protoLog'),
+  protoPresets: $('protoPresets'),
+  protoClearBtn: $('protoClearBtn'),
   plots: $('plots'),
   cursorHud: $('cursorHud'),
   occStrip: $('occStrip'),
@@ -96,7 +116,14 @@ const ui = {
   autoNullBtn: $('autoNullBtn'),
   calPhaseBtn: $('calPhaseBtn'),
   resetCalBtn: $('resetCalBtn'),
+  clickNullBtn: $('clickNullBtn'),
   calNote: $('calNote'),
+  dLambdaSel: $('dLambdaSel'),
+  doaBartlett: $('doaBartlett'),
+  doaMvdr: $('doaMvdr'),
+  doaPeakLine: $('doaPeakLine'),
+  doaReadout: $('doaReadout'),
+  emitterTable: $('emitterTable'),
   isoCh1Loud: $('isoCh1Loud'),
   isoCh0Loud: $('isoCh0Loud'),
   isoBothAgc: $('isoBothAgc'),
@@ -113,6 +140,12 @@ const state = {
   steerDeg: 0,
   steerAmp: 1.0,
   calPhaseDeg: 0,
+  dLambda: 0.5,
+  clickNullMode: false,
+  nullTargetNote: '',
+  emitterHistory: new Map(),
+  lastEmitters: [],
+  emitterFrameCount: 0,
   lastRawPhaseDeg: 0,
   lastRms0: 0,
   lastRms1: 0,
@@ -132,6 +165,30 @@ const state = {
   marker1: null,     // { freqHz, db }
   occEma: new Map(), // channel marker id -> [0..1] occupancy EMA
   rec: null,         // active SigMF recording session
+  protoOpen: false,
+  protoRenderTick: 0,
+  trig: {
+    armed: false,
+    capturing: false,
+    ring: [],
+    clip: [],
+    postRem: 0,
+    count: 0,
+    trigSample: 0,
+    peakDb: -200,
+    peakHz: 0,
+    startIso: '',
+    numCh: 1,
+    isCs8: false,
+    freqHz: 0,
+    rateHz: 0,
+    bwHz: 0,
+    samples: 0,
+    bursts: 0,
+    maskLoHz: 0,
+    maskHiHz: 0,
+    threshDb: -40,
+  },
 };
 
 function wrap180(deg) {
@@ -156,6 +213,7 @@ for (let lag = -6; lag <= 6; lag++) {
 
 const tapSource = new LiveTapSource();
 const dsp = new A9000Dsp();
+const protoMon = new ProtocolMonitor();
 let workspace = new Workspace($('plots'), tapSource);
 let using2DFallback = false;
 if (!workspace.device) {
@@ -362,8 +420,11 @@ function updateSteerVisuals() {
   ui.steerDegVal.textContent = `${state.steerDeg >= 0 ? '+' : ''}${Math.round(state.steerDeg)}°`;
   ui.steerAmp.value = state.steerAmp.toFixed(2);
   ui.steerAmpVal.textContent = state.steerAmp.toFixed(2);
-  ui.calNote.textContent = `Boresight cal: ${state.calPhaseDeg >= 0 ? '+' : ''}${state.calPhaseDeg.toFixed(1)}°`;
+  ui.calNote.textContent = state.nullTargetNote ||
+    `Boresight cal: ${state.calPhaseDeg >= 0 ? '+' : ''}${state.calPhaseDeg.toFixed(1)}°`;
   ui.beamToggleBtn.classList.toggle('active', state.beamView);
+  ui.clickNullBtn.classList.toggle('null-arm', state.clickNullMode);
+  ui.clickNullBtn.textContent = state.clickNullMode ? 'Click-to-Null: ARMED' : 'Click-to-Null: OFF';
   ui.steerNeedle.classList.toggle('hidden', !state.beamView);
   if (state.beamView) {
     const rad = (wrap180(state.steerDeg - state.calPhaseDeg) * Math.PI) / 180;
@@ -404,6 +465,93 @@ function updateMimoPanel(m) {
     const mag = m.lagMag[offset + i] ?? 0;
     state.lagCols[i].style.height = `${Math.max(3, Math.min(100, mag * 100)).toFixed(0)}%`;
   }
+}
+
+function updateDoaAndEmitters(spDb, startHz, stepHz) {
+  const sweep = dsp.computeSpatialSweep(0, -1, state.dLambda, state.calPhaseDeg, 73);
+  if (sweep && ui.doaMvdr && ui.doaBartlett) {
+    const rMax = 58.0;
+    const minDb = -20.0;
+    const mapPt = (aDeg, dbVal) => {
+      const frac = Math.max(0.05, Math.min(1.0, (dbVal - minDb) / -minDb));
+      const r = frac * rMax;
+      const rad = (aDeg * Math.PI) / 180.0;
+      const x = r * Math.sin(rad);
+      const y = -r * Math.cos(rad);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    };
+    const mvdrPts = ['0,0'];
+    const bartPts = [];
+    for (let i = 0; i < sweep.anglesDeg.length; i++) {
+      mvdrPts.push(mapPt(sweep.anglesDeg[i], sweep.mvdrDb[i]));
+      bartPts.push(mapPt(sweep.anglesDeg[i], sweep.bartlettDb[i]));
+    }
+    mvdrPts.push('0,0');
+    ui.doaMvdr.setAttribute('points', mvdrPts.join(' '));
+    ui.doaBartlett.setAttribute('points', bartPts.join(' '));
+    const pkRad = (sweep.peakAngleDeg * Math.PI) / 180.0;
+    ui.doaPeakLine.setAttribute('x2', (58 * Math.sin(pkRad)).toFixed(1));
+    ui.doaPeakLine.setAttribute('y2', (-58 * Math.cos(pkRad)).toFixed(1));
+    ui.doaReadout.textContent = `MVDR peak: ${sweep.peakAngleDeg >= 0 ? '+' : ''}${sweep.peakAngleDeg.toFixed(1)}° (d=${state.dLambda.toFixed(2)}λ)`;
+  }
+
+  // Throttle DOM emitter table refresh to ~4 Hz
+  state.emitterFrameCount++;
+  if ((state.emitterFrameCount % 6) !== 0) return;
+
+  const ems = dsp.detectEmitters(spDb, startHz, stepHz, state.calPhaseDeg, state.dLambda, 5, state.dcNotch ? 0 : 2);
+  state.lastEmitters = ems;
+  const seenKeys = new Set();
+  for (const em of ems) {
+    const key = Math.round(em.freqHz / 2e6);
+    seenKeys.add(key);
+    const prev = state.emitterHistory.get(key) ?? 0.2;
+    state.emitterHistory.set(key, 0.25 + 0.75 * prev);
+    em.dutyPct = Math.round(state.emitterHistory.get(key) * 100);
+  }
+  for (const [key, val] of state.emitterHistory.entries()) {
+    if (!seenKeys.has(key)) {
+      const next = val * 0.85;
+      if (next < 0.02) state.emitterHistory.delete(key);
+      else state.emitterHistory.set(key, next);
+    }
+  }
+
+  if (ems.length === 0) {
+    ui.emitterTable.innerHTML = '<div class="em-empty">No coherent emitters &gt;9 dB above floor</div>';
+    return;
+  }
+  ui.emitterTable.innerHTML = ems.map((em, idx) => {
+    const fMhz = (em.freqHz / 1e6).toFixed(2);
+    const bwMhz = (em.bwHz / 1e6).toFixed(1);
+    const phStr = `${em.phaseDeg >= 0 ? '+' : ''}${em.phaseDeg.toFixed(0)}°`;
+    const doaStr = `${em.doaDeg >= 0 ? '+' : ''}${em.doaDeg.toFixed(0)}°`;
+    return `<div class="em-row">
+      <div class="em-info">
+        <span class="em-top">${fMhz} MHz · ${em.peakDb.toFixed(0)} dBFS</span>
+        <span class="em-sub">BW ${bwMhz}M · ∠${phStr} (${doaStr}) · γ²=${em.coherence.toFixed(2)} · ${em.dutyPct}%</span>
+      </div>
+      <button class="em-btn pk" data-em-act="peak" data-em-idx="${idx}" title="Steer beam peak onto ${fMhz} MHz">Pk</button>
+      <button class="em-btn nl" data-em-act="null" data-em-idx="${idx}" title="Carve spatial null on ${fMhz} MHz (~${em.nullDepthDb.toFixed(0)} dB)">Null</button>
+    </div>`;
+  }).join('');
+}
+
+function applySubbandSteering(centerBin, halfWidth, mode, freqHz) {
+  const w = dsp.computeSubbandWeights(centerBin, halfWidth, state.calPhaseDeg);
+  if (!w) return;
+  state.beamView = true;
+  if (mode === 'null') {
+    state.steerDeg = w.thetaNullDeg;
+    state.steerAmp = w.ampNull;
+    state.nullTargetNote = `Null ${(freqHz / 1e6).toFixed(2)} MHz (γ²=${w.coherence.toFixed(2)}, ~-${w.nullDepthDb.toFixed(1)} dB)`;
+  } else {
+    state.steerDeg = w.thetaPeakDeg;
+    state.steerAmp = w.ampPeak;
+    state.nullTargetNote = `Peak ${(freqHz / 1e6).toFixed(2)} MHz (∠${w.calPhaseDeg >= 0 ? '+' : ''}${w.calPhaseDeg.toFixed(1)}°)`;
+  }
+  dsp.resetHold();
+  updateSteerVisuals();
 }
 
 function updateCursorHud() {
@@ -473,11 +621,26 @@ function updateOccupancyStrip(db, startHz, stepHz) {
   ui.occStrip.classList.remove('hidden');
 }
 
+function packBurstChunk(raw0, raw1, numSamples, isCs8) {
+  const bps = isCs8 ? 2 : 4;
+  if (!raw1) return new Uint8Array(raw0);
+  // Interleave Ch0 & Ch1 sample-by-sample per SigMF core:num_channels = 2 spec
+  const chunk = new Uint8Array(numSamples * bps * 2);
+  for (let i = 0; i < numSamples; i++) {
+    const sOff = i * bps;
+    const dOff = i * bps * 2;
+    for (let b = 0; b < bps; b++) {
+      chunk[dOff + b] = raw0[sOff + b];
+      chunk[dOff + bps + b] = raw1[sOff + b];
+    }
+  }
+  return chunk;
+}
+
 function recordBurstIfActive(raw0, raw1, numSamples, isCs8, freqHz, rateHz, bwHz) {
   const rec = state.rec;
   if (!rec) return;
   const numCh = raw1 ? 2 : 1;
-  const bps = isCs8 ? 2 : 4;
   // Lock format on first captured burst
   if (rec.chunks.length === 0) {
     rec.numCh = numCh;
@@ -489,27 +652,152 @@ function recordBurstIfActive(raw0, raw1, numSamples, isCs8, freqHz, rateHz, bwHz
   }
   if (rec.numCh !== numCh || rec.isCs8 !== isCs8) return;
 
-  let chunk;
-  if (numCh === 1) {
-    chunk = new Uint8Array(raw0);
-  } else {
-    // Interleave Ch0 & Ch1 sample-by-sample per SigMF core:num_channels = 2 spec
-    chunk = new Uint8Array(numSamples * bps * 2);
-    for (let i = 0; i < numSamples; i++) {
-      const sOff = i * bps;
-      const dOff = i * bps * 2;
-      for (let b = 0; b < bps; b++) {
-        chunk[dOff + b] = raw0[sOff + b];
-        chunk[dOff + bps + b] = raw1[sOff + b];
-      }
-    }
-  }
+  const chunk = packBurstChunk(raw0, raw1, numSamples, isCs8);
   rec.chunks.push(chunk);
   rec.bytes += chunk.byteLength;
   rec.bursts++;
   rec.samples += numSamples;
   ui.recBtn.textContent = `■ ${(rec.bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (rec.bytes >= 64 * 1024 * 1024) stopRecordingAndDownload();
+}
+
+function exportTriggeredSigmf(t) {
+  t.count++;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fMhz = Math.round(t.freqHz / 1e6);
+  const ev = String(t.count).padStart(3, '0');
+  const base = `a9000_trig${ev}_${fMhz}MHz_${t.numCh === 2 ? 'mimo2x2' : 'siso'}_${stamp}`;
+  const meta = {
+    global: {
+      'core:datatype': t.isCs8 ? 'ci8' : 'ci16_le',
+      'core:sample_rate': t.rateHz,
+      'core:num_channels': t.numCh,
+      'core:version': '1.2.0',
+      'core:hw': 'Netgear Nighthawk A9000 (MediaTek MT7925U Connac 3)',
+      'core:recorder': 'a9000_web',
+      'core:description': `a9000-sdr spectral-mask triggered SigMF capture #${t.count} (${t.bursts} bursts, ${t.samples} samples/ch)`,
+      'a9000:rf_bandwidth_hz': t.bwHz,
+      'a9000:burst_count': t.bursts,
+      'a9000:agc': state.lastStatus?.agc ?? [true, true],
+      'a9000:gain': state.lastStatus?.gain ?? [[3, 4, 6], [3, 4, 6]],
+    },
+    captures: [
+      {
+        'core:sample_start': 0,
+        'core:frequency': t.freqHz,
+        'core:datetime': t.startIso,
+      },
+    ],
+    annotations: [
+      {
+        'core:sample_start': t.trigSample,
+        'core:sample_count': t.burstSamples,
+        'core:freq_lower_edge': t.maskLoHz,
+        'core:freq_upper_edge': t.maskHiHz,
+        'core:label': 'spectral-trigger',
+        'core:comment': `Peak ${t.peakDb.toFixed(1)} dBFS at ${(t.peakHz / 1e6).toFixed(3)} MHz >= ${t.threshDb.toFixed(1)} dBFS`,
+        'a9000:trigger_peak_dbfs': Number(t.peakDb.toFixed(2)),
+        'a9000:trigger_peak_hz': Math.round(t.peakHz),
+        'a9000:trigger_threshold_dbfs': t.threshDb,
+      },
+    ],
+  };
+  triggerDownload(new Blob(t.clip, { type: 'application/octet-stream' }), `${base}.sigmf-data`);
+  triggerDownload(new Blob([JSON.stringify(meta, null, 2) + '\n'], { type: 'application/json' }), `${base}.sigmf-meta`);
+}
+
+function processSpectralTrigger(raw0, raw1, numSamples, isCs8, freqHz, rateHz, bwHz, instantDb, startHz, stepHz) {
+  const t = state.trig;
+  if (!t.armed) return;
+  const numCh = raw1 ? 2 : 1;
+  const preMax = Math.max(0, Math.min(32, Math.round(Number(ui.trigPre.value) || 0)));
+  const postMax = Math.max(1, Math.min(128, Math.round(Number(ui.trigPost.value) || 1)));
+  const threshDb = Number(ui.trigDb.value);
+  const loMhz = ui.trigLo.value.trim() !== '' ? Number(ui.trigLo.value) : NaN;
+  const hiMhz = ui.trigHi.value.trim() !== '' ? Number(ui.trigHi.value) : NaN;
+  const endHz = startHz + instantDb.length * stepHz;
+  const maskLoHz = Number.isFinite(loMhz) ? loMhz * 1e6 : startHz + stepHz * 4;
+  const maskHiHz = Number.isFinite(hiMhz) ? hiMhz * 1e6 : endHz - stepHz * 4;
+
+  const chunk = packBurstChunk(raw0, raw1, numSamples, isCs8);
+
+  if (t.capturing) {
+    if (t.numCh !== numCh || t.isCs8 !== isCs8) {
+      t.capturing = false;
+      t.clip = [];
+      t.ring = [];
+      return;
+    }
+    t.clip.push(chunk);
+    t.bursts++;
+    t.samples += numSamples;
+    t.postRem--;
+    if (t.postRem <= 0) {
+      exportTriggeredSigmf(t);
+      t.capturing = false;
+      t.clip = [];
+      t.ring = [];
+      ui.trigStatus.className = 'trig-status armed';
+      ui.trigStatus.textContent = `ARMED (saved #${t.count}: ${t.peakDb.toFixed(1)} dBFS @ ${(t.peakHz / 1e6).toFixed(2)} MHz)`;
+    } else {
+      ui.trigStatus.className = 'trig-status fired';
+      ui.trigStatus.textContent = `FIRED! Capturing post-trigger (${t.postRem} left)…`;
+    }
+    return;
+  }
+
+  // Evaluate spectral peak inside mask (skip DC ±1 bin)
+  const n = instantDb.length;
+  const dc = n >> 1;
+  const k0 = Math.max(0, Math.floor((maskLoHz - startHz) / stepHz));
+  const k1 = Math.min(n - 1, Math.ceil((maskHiHz - startHz) / stepHz));
+  let peakDb = -200;
+  let peakK = k0;
+  for (let k = k0; k <= k1; k++) {
+    if (Math.abs(k - dc) <= 1 && (k1 - k0) > 6) continue;
+    if (instantDb[k] > peakDb) {
+      peakDb = instantDb[k];
+      peakK = k;
+    }
+  }
+  const peakHz = startHz + peakK * stepHz;
+
+  if (peakDb >= threshDb) {
+    t.capturing = true;
+    t.clip = t.ring.map((r) => r.chunk);
+    t.clip.push(chunk);
+    t.trigSample = t.ring.reduce((acc, r) => acc + r.samples, 0);
+    t.burstSamples = numSamples;
+    t.bursts = t.clip.length;
+    t.samples = t.trigSample + numSamples;
+    t.postRem = postMax;
+    t.peakDb = peakDb;
+    t.peakHz = peakHz;
+    t.threshDb = threshDb;
+    t.maskLoHz = maskLoHz;
+    t.maskHiHz = maskHiHz;
+    t.startIso = new Date().toISOString();
+    t.numCh = numCh;
+    t.isCs8 = isCs8;
+    t.freqHz = freqHz;
+    t.rateHz = rateHz;
+    t.bwHz = bwHz;
+    t.ring = [];
+    ui.trigStatus.className = 'trig-status fired';
+    ui.trigStatus.textContent = `FIRED! ${peakDb.toFixed(1)} dBFS @ ${(peakHz / 1e6).toFixed(2)} MHz`;
+    return;
+  }
+
+  // Push into bounded pre-trigger ring buffer
+  if (preMax > 0) {
+    if (t.ring.length > 0 && (t.ring[0].numCh !== numCh || t.ring[0].isCs8 !== isCs8)) {
+      t.ring = [];
+    }
+    t.ring.push({ chunk, samples: numSamples, numCh, isCs8 });
+    while (t.ring.length > preMax) t.ring.shift();
+  }
+  ui.trigStatus.className = 'trig-status armed';
+  ui.trigStatus.textContent = `ARMED · peak ${peakDb.toFixed(1)} dBFS @ ${(peakHz / 1e6).toFixed(2)} MHz (thr ${threshDb} dBFS · saved ${t.count})`;
 }
 
 function triggerDownload(blob, filename) {
@@ -559,6 +847,75 @@ function stopRecordingAndDownload() {
   triggerDownload(new Blob([JSON.stringify(meta, null, 2) + '\n'], { type: 'application/json' }), `${base}.sigmf-meta`);
 }
 
+function escHtml(s) {
+  return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function updateProtocolMonitor(raw0, numSamples, isCs8, instantDb, freqHz, rateHz, bwHz) {
+  if (!state.protoOpen) return;
+  // Unpack full burst for BLE / 802.11 OFDM demodulation
+  const iqFull = dsp.unpackIQ(raw0, numSamples, isCs8, numSamples);
+  const res = protoMon.processBurst(iqFull, numSamples, instantDb, freqHz, rateHz, bwHz);
+  state.protoRenderTick++;
+  if (state.protoRenderTick % 2 !== 0 && res.newEvents.length === 0) return;
+
+  const cls = res.classification;
+  if (cls) {
+    ui.protoClassBadge.className = `proto-badge ${cls.cls}`;
+    ui.protoClassBadge.textContent = cls.label;
+    ui.protoMeta.textContent = `OBW ${cls.obwMhz.toFixed(1)} MHz · PAPR ${cls.paprDb.toFixed(1)} dB · OFDM ${cls.ofdmCp.toFixed(2)}`;
+  }
+  ui.protoCounts.textContent = `Wi-Fi: ${protoMon.wifiCount} · BLE: ${protoMon.bleCount}`;
+
+  // Render channel heatmap (40-ch BLE on 2.4 GHz, 20 MHz Wi-Fi grid on 5/6 GHz)
+  if (res.band === '2g') {
+    ui.protoMapTitle.textContent = '2.4 GHz 40-Channel BLE Activity Map (Adv Ch 37 / 38 / 39 highlighted · click channel to tune)';
+    const bars = [];
+    for (const c of protoMon.bleChannels) {
+      const norm = Math.max(0, Math.min(1, (c.emaDb - state.dbMin) / Math.max(10, state.dbMax - state.dbMin)));
+      const hPct = Math.max(3, Math.round(norm * 100));
+      const lbl = c.isAdv ? String(c.ch) : (c.ch % 5 === 0 ? String(c.ch) : '');
+      const clsStr = `ch-bar${c.isAdv ? ' adv' : ''}${c.inBand ? '' : ' oob'}`;
+      const title = `BLE Ch ${c.ch} (${c.freqMhz} MHz${c.isAdv ? ' ADV' : ''}) · ${c.emaDb.toFixed(1)} dBFS · peak ${c.peakDb.toFixed(1)} dBFS · duty ${Math.round(c.duty * 100)}%`;
+      bars.push(`<div class="${clsStr}" data-tune-f="${c.freqMhz}" data-tune-b="20" data-tune-s="40" title="${title}"><div class="ch-fill" style="height:${hPct}%"></div><span class="ch-lbl">${lbl}</span></div>`);
+    }
+    ui.protoChanGrid.innerHTML = bars.join('');
+  } else {
+    ui.protoMapTitle.textContent = `${res.band === '5g' ? '5 GHz UNII' : '6 GHz Wi-Fi 6E/7'} 20 MHz Channel Activity (click channel to tune)`;
+    const entries = [...protoMon.wifiGrid.values()].sort((a, b) => a.freqMhz - b.freqMhz);
+    if (entries.length === 0) {
+      ui.protoChanGrid.innerHTML = '<div class="em-empty" style="width:100%">No standard 20 MHz channels in span</div>';
+    } else {
+      const bars = entries.map((c) => {
+        const norm = Math.max(0, Math.min(1, (c.emaDb - state.dbMin) / Math.max(10, state.dbMax - state.dbMin)));
+        const hPct = Math.max(4, Math.round(norm * 100));
+        const clsStr = `ch-bar${c.psc ? ' psc' : ''}`;
+        const title = `Ch ${c.channel} (${c.freqMhz} MHz${c.psc ? ' PSC' : ''}) · ${c.emaDb.toFixed(1)} dBFS · duty ${Math.round(c.duty * 100)}%${c.lastStd ? ' · ' + c.lastStd : ''}`;
+        return `<div class="${clsStr}" data-tune-f="${c.freqMhz}" data-tune-b="20" data-tune-s="40" title="${title}"><div class="ch-fill" style="height:${hPct}%"></div><span class="ch-lbl">${c.channel}</span></div>`;
+      });
+      ui.protoChanGrid.innerHTML = bars.join('');
+    }
+  }
+
+  // Render live decoded packet log (newest first)
+  if (protoMon.events.length === 0) {
+    ui.protoLog.innerHTML = '<div class="em-empty">Listening for Wi-Fi OFDM preambles &amp; BLE advertising packets…</div>';
+  } else {
+    const rows = protoMon.events.slice(0, 24).map((ev) => {
+      if (ev.proto === 'Wi-Fi') {
+        const detail = `${ev.standard} · Ch ${ev.channel} (${ev.freqMhz} MHz) · ${ev.mbps}M · ${ev.length}B · SNR ${ev.snrDb.toFixed(1)} dB · CFO ${(ev.cfoHz / 1e3).toFixed(1)} kHz`;
+        return `<div class="plog-row"><span class="plog-ts">${ev.ts}</span><span class="plog-tag wifi">Wi-Fi</span><span class="plog-detail">${escHtml(detail)}</span></div>`;
+      }
+      const mac = ev.advA || '(hdr)';
+      const extra = [ev.name, ev.company].filter(Boolean).join(' · ');
+      const crc = ev.crcOk === true ? 'CRC-OK' : (ev.partial ? `${ev.decodedBytes}B` : 'CRC?');
+      const detail = `${ev.pduType} Ch${ev.channel} · ${mac}${extra ? ' · ' + extra : ''} · ${crc} · ${(ev.cfoHz / 1e3).toFixed(1)} kHz`;
+      return `<div class="plog-row"><span class="plog-ts">${ev.ts}</span><span class="plog-tag ble">BLE</span><span class="plog-detail">${escHtml(detail)}</span></div>`;
+    });
+    ui.protoLog.innerHTML = rows.join('');
+  }
+}
+
 function handleBinaryFrame(buf) {
   if (buf.byteLength < 32) return;
   const dv = new DataView(buf);
@@ -598,6 +955,8 @@ function handleBinaryFrame(buf) {
       applyLayout('siso');
       recordBurstIfActive(raw0, null, numSamples, isCs8, freqHz, rateHz, bwHz);
       const sp0 = dsp.computeSpectrum(raw0, numSamples, isCs8, 0, 0.35, state.dcNotch);
+      processSpectralTrigger(raw0, null, numSamples, isCs8, freqHz, rateHz, bwHz, sp0.instantDb, freqAxis.start, freqAxis.step);
+      updateProtocolMonitor(raw0, numSamples, isCs8, sp0.instantDb, freqHz, rateHz, bwHz);
       const iq0 = dsp.unpackIQ(raw0, numSamples, isCs8, 512);
       state.lastDspUs = sp0.elapsedUs;
       state.lastSpec = { db: sp0.avgDb, startHz: freqAxis.start, stepHz: freqAxis.step };
@@ -620,16 +979,19 @@ function handleBinaryFrame(buf) {
       const raw1 = new Uint8Array(buf, 32 + chBytes, chBytes);
       recordBurstIfActive(raw0, raw1, numSamples, isCs8, freqHz, rateHz, bwHz);
       const sp0 = dsp.computeSpectrum(raw0, numSamples, isCs8, 0, 0.35, state.dcNotch);
+      processSpectralTrigger(raw0, raw1, numSamples, isCs8, freqHz, rateHz, bwHz, sp0.instantDb, freqAxis.start, freqAxis.step);
+      updateProtocolMonitor(raw0, numSamples, isCs8, sp0.instantDb, freqHz, rateHz, bwHz);
       const m = dsp.computeMimo(raw0, raw1, numSamples, isCs8, 6);
+      const xs = dsp.computeCrossSpectrum(null, null, numSamples, isCs8, state.calPhaseDeg, 0.25);
 
       if (state.beamView) {
         applyLayout('mimo_beam');
         const bf = dsp.computeBeamform(null, null, numSamples, isCs8, state.steerDeg, state.steerAmp, 0.35, state.dcNotch);
-        const xs = dsp.computeCrossSpectrum(null, null, numSamples, isCs8, state.calPhaseDeg, 0.25);
         state.lastDspUs = sp0.elapsedUs + bf.elapsedUs + xs.elapsedUs;
         state.lastSpec = { db: bf.avgDb, startHz: freqAxis.start, stepHz: freqAxis.step };
         updateCursorHud();
         updateOccupancyStrip(bf.instantDb, freqAxis.start, freqAxis.step);
+        updateDoaAndEmitters(sp0.avgDb, freqAxis.start, freqAxis.step);
 
         const dual = new Float32Array(wantFft * 2);
         const xdual = new Float32Array(wantFft * 2);
@@ -647,10 +1009,11 @@ function handleBinaryFrame(buf) {
       } else {
         applyLayout('mimo');
         const sp1 = dsp.computeSpectrum(raw1, numSamples, isCs8, 1, 0.35, state.dcNotch);
-        state.lastDspUs = sp0.elapsedUs + sp1.elapsedUs;
+        state.lastDspUs = sp0.elapsedUs + sp1.elapsedUs + xs.elapsedUs;
         state.lastSpec = { db: sp0.avgDb, startHz: freqAxis.start, stepHz: freqAxis.step };
         updateCursorHud();
         updateOccupancyStrip(sp0.instantDb, freqAxis.start, freqAxis.step);
+        updateDoaAndEmitters(sp0.avgDb, freqAxis.start, freqAxis.step);
 
         const dual = new Float32Array(wantFft * 2);
         for (let k = 0; k < wantFft; k++) {
@@ -858,6 +1221,71 @@ ui.recBtn.addEventListener('click', () => {
   }
 });
 
+ui.trigBtn.addEventListener('click', () => {
+  const open = ui.trigBar.classList.toggle('hidden');
+  ui.trigBtn.classList.toggle('active', !open || state.trig.armed);
+});
+
+ui.protoBtn.addEventListener('click', () => {
+  state.protoOpen = !state.protoOpen;
+  ui.protoPanel.classList.toggle('hidden', !state.protoOpen);
+  ui.protoBtn.classList.toggle('active', state.protoOpen);
+  // Let WebGL2 workspace re-measure its container after drawer resize
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 30);
+});
+
+ui.protoClearBtn.addEventListener('click', () => {
+  protoMon.reset();
+  ui.protoCounts.textContent = 'Wi-Fi: 0 · BLE: 0';
+  ui.protoLog.innerHTML = '<div class="em-empty">Listening for Wi-Fi OFDM preambles &amp; BLE advertising packets…</div>';
+});
+
+ui.protoPresets.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-f]');
+  if (!btn) return;
+  const f = Number(btn.dataset.f);
+  const b = Number(btn.dataset.b);
+  const s = state.mimo ? Math.min(160, Number(btn.dataset.s)) : Number(btn.dataset.s);
+  ui.modeSel.value = 'live';
+  ui.freqInput.value = String(f);
+  ui.bwSel.value = String(b);
+  syncRateOptions(state.mimo, s);
+  dsp.resetHold();
+  sendCmd({ cmd: 'tune', freq_mhz: f, bw_mhz: b, rate_msps: s });
+});
+
+ui.protoChanGrid.addEventListener('click', (e) => {
+  const bar = e.target.closest('[data-tune-f]');
+  if (!bar) return;
+  const f = Number(bar.dataset.tuneF);
+  const b = Number(bar.dataset.tuneB);
+  const s = state.mimo ? Math.min(160, Number(bar.dataset.tuneS)) : Number(bar.dataset.tuneS);
+  ui.modeSel.value = 'live';
+  ui.freqInput.value = String(f);
+  ui.bwSel.value = String(b);
+  syncRateOptions(state.mimo, s);
+  dsp.resetHold();
+  sendCmd({ cmd: 'tune', freq_mhz: f, bw_mhz: b, rate_msps: s });
+});
+
+ui.trigArmBtn.addEventListener('click', () => {
+  const t = state.trig;
+  t.armed = !t.armed;
+  t.capturing = false;
+  t.ring = [];
+  t.clip = [];
+  ui.trigArmBtn.textContent = t.armed ? 'Disarm' : 'Arm Trigger';
+  ui.trigArmBtn.classList.toggle('rec-active', t.armed);
+  ui.trigBtn.classList.toggle('rec-active', t.armed);
+  if (t.armed) {
+    ui.trigStatus.className = 'trig-status armed';
+    ui.trigStatus.textContent = `ARMED — waiting for peak >= ${ui.trigDb.value} dBFS…`;
+  } else {
+    ui.trigStatus.className = 'trig-status';
+    ui.trigStatus.textContent = `IDLE — ${t.count} triggered clip${t.count === 1 ? '' : 's'} saved`;
+  }
+});
+
 ui.beamToggleBtn.addEventListener('click', () => {
   state.beamView = !state.beamView;
   dsp.resetHold();
@@ -865,16 +1293,19 @@ ui.beamToggleBtn.addEventListener('click', () => {
 });
 ui.steerDeg.addEventListener('input', () => {
   state.steerDeg = Number(ui.steerDeg.value);
+  state.nullTargetNote = '';
   updateSteerVisuals();
 });
 ui.steerAmp.addEventListener('input', () => {
   state.steerAmp = Number(ui.steerAmp.value);
+  state.nullTargetNote = '';
   updateSteerVisuals();
 });
 ui.autoPeakBtn.addEventListener('click', () => {
   state.beamView = true;
   state.steerDeg = wrap180(state.lastRawPhaseDeg);
   state.steerAmp = 1.0;
+  state.nullTargetNote = '';
   dsp.resetHold();
   updateSteerVisuals();
 });
@@ -883,16 +1314,35 @@ ui.autoNullBtn.addEventListener('click', () => {
   state.steerDeg = wrap180(state.lastRawPhaseDeg + 180.0);
   const ratio = state.lastRms1 > 1e-6 ? state.lastRms0 / state.lastRms1 : 1.0;
   state.steerAmp = Math.max(0.1, Math.min(2.0, Math.round(ratio * 50) / 50));
+  state.nullTargetNote = '';
   dsp.resetHold();
   updateSteerVisuals();
 });
 ui.calPhaseBtn.addEventListener('click', () => {
   state.calPhaseDeg = state.lastRawPhaseDeg;
+  state.nullTargetNote = '';
   updateSteerVisuals();
 });
 ui.resetCalBtn.addEventListener('click', () => {
   state.calPhaseDeg = 0;
+  state.nullTargetNote = '';
   updateSteerVisuals();
+});
+ui.clickNullBtn.addEventListener('click', () => {
+  state.clickNullMode = !state.clickNullMode;
+  updateSteerVisuals();
+});
+ui.dLambdaSel.addEventListener('change', () => {
+  state.dLambda = Number(ui.dLambdaSel.value) || 0.5;
+});
+ui.emitterTable.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-em-act]');
+  if (!btn) return;
+  const idx = Number(btn.dataset.emIdx);
+  const em = state.lastEmitters[idx];
+  if (!em) return;
+  const hw = Math.max(2, Math.min(24, (em.binHi - em.binLo) >> 1));
+  applySubbandSteering(em.peakBin, hw, btn.dataset.emAct, em.freqHz);
 });
 
 // Interactive spectrum cursor & click-to-measure M1 delta marker
@@ -915,13 +1365,20 @@ ui.plots.addEventListener('click', (e) => {
   const rect = ui.plots.getBoundingClientRect();
   const relY = (e.clientY - rect.top) / rect.height;
   if (relY > 0.45 || !state.lastSpec) return;
+  const sp = state.lastSpec;
+  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const k = Math.max(0, Math.min(sp.db.length - 1, Math.round(frac * (sp.db.length - 1))));
+  const clickHz = sp.startHz + k * sp.stepHz;
+  if (state.mimo && (state.clickNullMode || e.shiftKey)) {
+    applySubbandSteering(k, 5, 'null', clickHz);
+    state.clickNullMode = false;
+    updateSteerVisuals();
+    return;
+  }
   if (state.marker1) {
     state.marker1 = null;
   } else {
-    const sp = state.lastSpec;
-    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const k = Math.max(0, Math.min(sp.db.length - 1, Math.round(frac * (sp.db.length - 1))));
-    state.marker1 = { freqHz: sp.startHz + k * sp.stepHz, db: sp.db[k] };
+    state.marker1 = { freqHz: clickHz, db: sp.db[k] };
   }
   updateCursorHud();
 });

@@ -434,4 +434,178 @@ export class A9000Dsp {
       elapsedUs: (performance.now() - t0) * 1000.0,
     };
   }
+
+  /**
+   * Closed-form 2x2 subband spatial weights (Optimal Null + MRC Peak) from xspecEma
+   * across [centerBin - halfWidth .. centerBin + halfWidth].
+   */
+  computeSubbandWeights(centerBin, halfWidth = 4, calPhaseDeg = 0) {
+    const e = this.xspecEma;
+    if (!e || !e.init) return null;
+    const lo = Math.max(0, centerBin - halfWidth);
+    const hi = Math.min(e.n - 1, centerBin + halfWidth);
+    let r00 = 0, r11 = 0, rre = 0, rim = 0;
+    for (let k = lo; k <= hi; k++) {
+      r00 += e.p0[k];
+      r11 += e.p1[k];
+      rre += e.re[k];
+      rim += e.im[k];
+    }
+    const r01Mag = Math.hypot(rre, rim);
+    const rawPhaseDeg = (Math.atan2(rim, rre) * 180.0) / Math.PI;
+    let calPh = rawPhaseDeg - calPhaseDeg;
+    while (calPh > 180.0) calPh -= 360.0;
+    while (calPh < -180.0) calPh += 360.0;
+
+    let thetaNullDeg = rawPhaseDeg + 180.0;
+    while (thetaNullDeg > 180.0) thetaNullDeg -= 360.0;
+    while (thetaNullDeg < -180.0) thetaNullDeg += 360.0;
+
+    const ampOpt = Math.max(0.05, Math.min(2.0, r01Mag / (r11 + 1e-18)));
+    const gamma2 = Math.min(0.999999, (r01Mag * r01Mag) / (r00 * r11 + 1e-18));
+    const nullDepthDb = -10.0 * Math.log10(Math.max(1e-6, 1.0 - gamma2));
+
+    return {
+      rawPhaseDeg,
+      calPhaseDeg: calPh,
+      thetaPeakDeg: rawPhaseDeg,
+      ampPeak: ampOpt,
+      thetaNullDeg,
+      ampNull: ampOpt,
+      coherence: gamma2,
+      nullDepthDb,
+      r00,
+      r11,
+      rre,
+      rim,
+    };
+  }
+
+  /**
+   * 2x2 Polar Spatial Power Sweep P(theta) across [-90 .. +90 deg] (both MVDR/Capon
+   * and conventional Bartlett delay-and-sum) using the accumulated spatial covariance.
+   */
+  computeSpatialSweep(binLo = 0, binHi = -1, dLambda = 0.5, calPhaseDeg = 0, numAngles = 73) {
+    const e = this.xspecEma;
+    if (!e || !e.init) return null;
+    const lo = Math.max(0, binLo);
+    const hi = binHi < 0 ? e.n - 1 : Math.min(e.n - 1, binHi);
+    let r00 = 0, r11 = 0, rre = 0, rim = 0;
+    for (let k = lo; k <= hi; k++) {
+      r00 += e.p0[k];
+      r11 += e.p1[k];
+      rre += e.re[k];
+      rim += e.im[k];
+    }
+    const tr = r00 + r11 + 1e-18;
+    const load = 0.01 * tr;
+    const d0 = r00 + load;
+    const d1 = r11 + load;
+    const det = Math.max(1e-24, d0 * d1 - (rre * rre + rim * rim));
+
+    const anglesDeg = new Float32Array(numAngles);
+    const mvdrDb = new Float32Array(numAngles);
+    const bartlettDb = new Float32Array(numAngles);
+    const calRad = (calPhaseDeg * Math.PI) / 180.0;
+    let peakMvdr = -1e9;
+    let peakAngleDeg = 0;
+    let maxBart = 1e-18;
+    let maxMvdr = 1e-18;
+    const mvdrLin = new Float32Array(numAngles);
+    const bartLin = new Float32Array(numAngles);
+
+    for (let i = 0; i < numAngles; i++) {
+      const aDeg = -90.0 + (180.0 * i) / (numAngles - 1);
+      anglesDeg[i] = aDeg;
+      const phi = 2.0 * Math.PI * dLambda * Math.sin((aDeg * Math.PI) / 180.0) + calRad;
+      const c = Math.cos(phi);
+      const s = Math.sin(phi);
+      // Re(exp(-j*phi) * R01) = c * rre + s * rim
+      const proj = c * rre + s * rim;
+      const pBart = Math.max(1e-18, 0.5 * (r00 + r11 + 2.0 * proj));
+      const invQuad = Math.max(1e-24, (d0 + d1 - 2.0 * proj) / det);
+      const pMvdr = 1.0 / invQuad;
+      bartLin[i] = pBart;
+      mvdrLin[i] = pMvdr;
+      if (pBart > maxBart) maxBart = pBart;
+      if (pMvdr > maxMvdr) {
+        maxMvdr = pMvdr;
+        peakMvdr = pMvdr;
+        peakAngleDeg = aDeg;
+      }
+    }
+    for (let i = 0; i < numAngles; i++) {
+      mvdrDb[i] = 10.0 * Math.log10(mvdrLin[i] / maxMvdr + 1e-12);
+      bartlettDb[i] = 10.0 * Math.log10(bartLin[i] / maxBart + 1e-12);
+    }
+    return { anglesDeg, mvdrDb, bartlettDb, peakAngleDeg, peakMvdr };
+  }
+
+  /**
+   * Cluster coherent spectral emitters from current PSD + xspecEma into sorted descriptors:
+   *   { centerBin, binLo, binHi, freqHz, bwHz, peakDb, phaseDeg, doaDeg, coherence,
+   *     thetaNullDeg, ampNull, thetaPeakDeg, ampPeak, nullDepthDb }
+   */
+  detectEmitters(db, startHz, stepHz, calPhaseDeg = 0, dLambda = 0.5, maxEmitters = 6, dcSkipBins = 2) {
+    const e = this.xspecEma;
+    if (!e || !e.init || !db || db.length !== e.n) return [];
+    const n = db.length;
+    const sorted = Array.from(db).sort((a, b) => a - b);
+    const floorDb = sorted[Math.floor(n * 0.2)];
+    const globalPeakDb = sorted[n - 1];
+    const threshDb = Math.max(floorDb + 9.0, globalPeakDb - 38.0);
+    const dcBin = n >> 1;
+
+    // Find contiguous islands above threshold, bridging 1-2 bin notches
+    const active = new Uint8Array(n);
+    for (let k = 2; k < n - 2; k++) {
+      if (dcSkipBins > 0 && Math.abs(k - dcBin) <= dcSkipBins) continue;
+      if (db[k] > threshDb) active[k] = 1;
+    }
+    for (let k = 2; k < n - 3; k++) {
+      if (!active[k] && active[k - 1] && (active[k + 1] || active[k + 2])) active[k] = 1;
+    }
+
+    const clusters = [];
+    let k = 2;
+    while (k < n - 2) {
+      if (!active[k]) { k++; continue; }
+      const lo = k;
+      let pkK = k;
+      let pkDb = db[k];
+      while (k < n - 2 && active[k]) {
+        if (db[k] > pkDb) { pkDb = db[k]; pkK = k; }
+        k++;
+      }
+      const hi = k - 1;
+      const mid = (lo + hi) >> 1;
+      const hw = Math.max(2, Math.min(24, (hi - lo) >> 1));
+      const w = this.computeSubbandWeights(pkK, hw, calPhaseDeg);
+      if (!w) continue;
+      const phaseRad = (w.calPhaseDeg * Math.PI) / 180.0;
+      const sinArg = Math.max(-1.0, Math.min(1.0, phaseRad / (2.0 * Math.PI * dLambda)));
+      const doaDeg = (Math.asin(sinArg) * 180.0) / Math.PI;
+      clusters.push({
+        centerBin: mid,
+        peakBin: pkK,
+        binLo: lo,
+        binHi: hi,
+        freqHz: startHz + mid * stepHz,
+        peakFreqHz: startHz + pkK * stepHz,
+        bwHz: (hi - lo + 1) * stepHz,
+        peakDb: pkDb,
+        phaseDeg: w.calPhaseDeg,
+        rawPhaseDeg: w.rawPhaseDeg,
+        doaDeg,
+        coherence: w.coherence,
+        thetaNullDeg: w.thetaNullDeg,
+        ampNull: w.ampNull,
+        thetaPeakDeg: w.thetaPeakDeg,
+        ampPeak: w.ampPeak,
+        nullDepthDb: w.nullDepthDb,
+      });
+    }
+    clusters.sort((a, b) => b.peakDb - a.peakDb);
+    return clusters.slice(0, maxEmitters);
+  }
 }
