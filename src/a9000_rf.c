@@ -6,7 +6,7 @@
 
 /* Map requested (freq_hz, bw_hz) to MT7925 UNI_SNIFFER_CONFIG parameters.
  * Supported bands:
- *   - 2.4 GHz: 2412..2484 MHz (20 / 40 MHz BW)
+ *   - 2.4 GHz: 2412..2484 MHz (20 / 40 / 80 MHz BW)
  *   - 5 GHz:   5180..5885 MHz (20 / 40 / 80 / 160 MHz BW)
  *   - 6 GHz:   5955..7115 MHz (20 / 40 / 80 / 160 MHz BW)
  */

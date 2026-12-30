@@ -6,7 +6,7 @@
  *
  * Verified hardware capabilities:
  *   - Bands:       2.4 GHz (2412–2484 MHz), 5 GHz (5180–5885 MHz), 6 GHz (5955–7115 MHz)
- *   - RF Filters:  20 / 40 / 80 / 160 MHz calibrated analog/digital passband
+ *   - RF Filters:  20 / 40 / 80 MHz (2.4 GHz) · 20 / 40 / 80 / 160 MHz (5 / 6 GHz)
  *   - Sample Rate: 40 / 80 / 160 / 320 MSps complex 14-bit ADC/DFE capture
  *   - Formats:     CS16 (14-bit signed scaled to int16_t), CF32 (float I/Q), CS8 (packed 8-bit)
  *   - Manual Gain: Independent LNA (0..5), LPF (0..8), Digital (0..12) (~30 dB range) + Auto AGC
@@ -108,7 +108,7 @@ void a9000_close(a9000_dev_t *dev);
 /* ---- Frequency, bandwidth, sample rate, and gain ---- */
 
 /* Tune center frequency in Hz (2412..2484 MHz, 5180..5885 MHz, 5955..7115 MHz)
- * and RF channel bandwidth in Hz (20, 40, 80, or 160 MHz).
+ * and RF channel bandwidth in Hz (20/40/80 MHz on 2.4 GHz; 20/40/80/160 MHz on 5/6 GHz).
  * Returns actual snapped center frequency via actual_freq_hz (optional). */
 int a9000_set_frequency(a9000_dev_t *dev, uint64_t freq_hz, uint32_t bw_hz,
                         uint64_t *actual_freq_hz);

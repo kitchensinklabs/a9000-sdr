@@ -16,7 +16,16 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
-`ctest` runs both the C Mode-1 ICAP decoder tests (`test_decode`: SISO + 2×2 MIMO across `CS16`, `CF32`, `CS8`, `RAW14`) and the Node.js WebAssembly SIMD128 DSP tests (`test_wasm_dsp`).
+`ctest` runs four offline suites automatically (zero hardware required):
+- **`test_decode`** — C11 unit tests for tri-band `a9000_freq_to_chan()` (including 2.4 GHz 80 MHz & 160→80 clamp), Mode-1 ICAP SISO + 2×2 MIMO decoding (`CS16`, `CF32`, `CS8`, `RAW14`), ICAP timing helpers, and NULL/bounds API guards.
+- **`test_wasm_dsp`** — Node.js unit tests for the WebAssembly SIMD128 `unpackIQ`, 1024/2048-pt radix-4 FFT, EMA/Peak-Hold, and zero-lag/shifted-lag MIMO cross-correlation kernel.
+- **`test_web_server`** — End-to-end HTTP + WebSocket integration tests against `a9000_web -D` (static serving, security/404 checks, SISO/MIMO binary streaming, gain isolation, panoramic scan, clean `SIGTERM` exit).
+- **`test_python_tools`** — Functional tests for `tools/a9000_spectrum.py` and `tools/a9000_plot_scan.py`.
+
+You can also verify the SoapySDR plugin loads cleanly:
+```bash
+SOAPY_SDR_PLUGIN_PATH=./build/soapy SoapySDRUtil --check=a9000
+```
 
 ### 2. Rebuilding the RV32IMC Resident Hook (`firmware/stream_hook.S`)
 Pre-assembled bytecode is checked in at `src/a9000_hook_bin.h` so standard builds do not need a RISC-V toolchain. If you modify `firmware/stream_hook.S`, regenerate the header with LLVM (`clang` + `lld` + `llvm-objcopy`):

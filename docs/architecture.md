@@ -84,7 +84,16 @@ Each 32-bit little-endian word packs `(I[13:0] << 16) | Q[13:0]` in two's comple
 `a9000_set_frequency()` enables sniffer mode (`UNI_SNIFFER_ENABLE`) and sends `UNI_SNIFFER_CONFIG`:
 - `ch_band`: `1` = 2.4 GHz, `2` = 5 GHz, `3` = 6 GHz
 - `bw_code`: `0` = 20 MHz (`sco=0`) or 40 MHz (`sco=1`), `1` = **80 MHz** (supported on **2.4, 5, and 6 GHz**!), `2` = **160 MHz** (5 and 6 GHz; hardware maximum on A9000 BE6500)
-- **Full-ISM 80 MHz on 2.4 GHz (`bw_code = 1`, e.g. Ch 7 = 2442 MHz):** Verified live on MT7925U silicon — configures PHY digital BW class `0x83081000 = 0x82100000` and widens the 2.4 GHz RFIC analog LPF to capture the entire **2402–2482 MHz** Wi-Fi + BLE band in one shot (`I/Q = 1.004`, 36 dB stopband rejection, `+41.1 dB` 2×2 MIMO per-chain isolation; manual gain recommended to prevent multi-AP AGC saturation). Sending `bw_code = 2` (160 MHz) in 2.4 GHz is clamped by Stock FW to 80 MHz, and forcing `0x83081000[27:24] = 3` confirms the 2.4 GHz analog LPF rolls off outside `±40 MHz`, establishing **80 MHz** as the true 2.4 GHz hardware passband ceiling.
+- **Full-ISM 80 MHz on 2.4 GHz (`bw_code = 1`, e.g. Ch 7 = 2442 MHz):** Verified live on MT7925U silicon — configures PHY digital BW class `0x83081000 = 0x82100000` and widens the 2.4 GHz RFIC analog LPF to capture the entire **2402–2482 MHz** Wi-Fi + BLE band in one shot (`I/Q = 1.004`, 36 dB stopband rejection, `+41.1 dB` 2×2 MIMO per-chain isolation; manual gain recommended to prevent multi-AP AGC saturation):
+
+| 2.4 GHz Request (`UNI_SNIFFER_CONFIG`) | Resulting `0x83081000` | Observed Silicon Behavior |
+|---|---|---|
+| `bw_code=0, sco=0` (20 MHz) | `0x80000000` | Calibrated 20 MHz passband |
+| `bw_code=0, sco=1` (40 MHz) | `0x81000000` | Calibrated 40 MHz passband (`±40 MHz` `sinc` notch if sampled at 160 MSps) |
+| **`bw_code=1, sco=0` (80 MHz)** | **`0x82100000`** | **Flat 80 MHz passband (`2402–2482 MHz`), zero notch/mirroring, SISO + 2×2 MIMO** |
+| `bw_code=2, sco=0` (160 MHz) | `0x82100000` (FW clamp) | Stock FW clamps 2.4 GHz to 80 MHz; forcing `0x83081000 = 0x83100000` @ 320 MSps removes the digital `±80 MHz` repeat image, but the 2.4 GHz RFIC analog LPF still rolls off outside `±40 MHz` |
+
+  Probing the pre-filter capture node `0x830ad440 = 0x11` freezes/repeats the SYSRAM capture buffer, confirming `0x830ad440 = 0x13` is the sole live ADC/DFE capture tap and **80 MHz** is the true 2.4 GHz hardware passband ceiling.
 
 ### Manual RX Gain (Independent WF0 & WF1 Chains)
 Snapshotted after tuning so disabling manual gain restores the exact calibrated AGC baseline for each chain independently:
@@ -134,3 +143,15 @@ Connac 3 router SoCs expose a larger "Mode-0" ICAP depth (`0x1fffc` = 512 KiB) v
 3. Extending `0x88009004` beyond 16 KiB does not write into adjacent SYSRAM (`0x00414000..0x00417fff`) or PLE/PSE packet SRAM.
 
 Consequently, **Mode-1 (16 KiB) + AndesCore N45 PMA `Mem_WB_WA` caching + direct PSE→UDMA enqueue** is the highest-throughput CPU-readable IQ capture architecture achievable on MT7925U silicon.
+
+## 8. Offline Automated Test Suite & CI Verification
+
+Every commit is validated by GitHub Actions CI (`.github/workflows/ci.yml`) under `-Wall -Wextra -Werror` with zero hardware required:
+
+| Test Target | Runner | Coverage |
+|---|---|---|
+| `test_decode` | C11 (`ctest`) | Tri-band `a9000_freq_to_chan()` (including 2.4 GHz 80 MHz & 160→80 clamp, Ch 14, 5/6 GHz), Mode-1 bank de-interleave & `wr_ptr` rotation for SISO + 2×2 MIMO across `CS16`/`CF32`/`CS8`/`RAW14`, `a9k_icap_wait_us_for_rate()`, NULL/bounds API guards, `a9000_strerror()` |
+| `test_wasm_dsp` | Node.js (`ctest`) | 5 KiB WASM-SIMD128 `unpackIQ` (`CS16`/`CS8`), 1024/2048-pt Hann radix-4 FFT tone accuracy, EMA + Peak-Hold + `resetHold()`, and 2×2 MIMO zero-lag & shifted-lag (`lag = -2`) cross-correlation |
+| `test_web_server` | Node.js (`ctest`) | End-to-end HTTP + RFC 6455 WebSocket integration against `a9000_web -D`: static assets & MIME types, path traversal (`400`) & `404` guards, SISO `0x01`, 2.4 GHz 80 MHz tune, 2×2 MIMO `0x01` fed into `A9000Dsp`, asymmetric gain isolation (`>15 dB`), panoramic scan `0x02`, clean `SIGTERM` shutdown |
+| `test_python_tools` | Python 3 (`ctest`) | Functional tests for `tools/a9000_spectrum.py` (synthetic `CF32` tone peak check) and `tools/a9000_plot_scan.py` (synthetic tri-band CSV with 5 GHz UNII-2C gap → PNG) |
+| `SoapySDRUtil --check=a9000` | CI step | Verifies `liba9000Support.so` loads cleanly into SoapySDR 0.8 |

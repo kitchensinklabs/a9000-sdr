@@ -97,7 +97,7 @@
 
   <rect x="758" y="344" width="324" height="46" rx="6" fill="#ffffff" stroke="#d0d7de"/>
   <text x="920" y="363" text-anchor="middle" fill="#1f2328" font-size="10">Offline Plotters &amp; Automated Unit Tests</text>
-  <text x="920" y="379" text-anchor="middle" fill="#57606a" font-size="9.5">a9000_spectrum.py · a9000_plot_scan.py · ctest (C + WASM)</text>
+  <text x="920" y="379" text-anchor="middle" fill="#57606a" font-size="9.5">a9000_spectrum.py · a9000_plot_scan.py · ctest (C/WASM/Web/Py)</text>
 
   <!-- Arrows -->
   <line x1="218" y1="162" x2="252" y2="162" stroke="#0969da" stroke-width="2" marker-end="url(#arrCyanL)"/>

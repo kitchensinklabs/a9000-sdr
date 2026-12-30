@@ -65,6 +65,8 @@ Measured live on a stock Netgear Nighthawk A9000 (`0846:9072`):
 | **6 GHz** | 6185 MHz (Ch 33/47) | 160 MHz | 160 MSps | SISO | 1.002 | **±0.9 dB** flatness across 160 MHz | 0 |
 | **6 GHz** | 6185 MHz (Ch 33/47) | 160 MHz | 320 MSps | SISO | 1.000 | **29.5 dB** symmetric stopband rejection | 0 |
 
+*Note on 2.4 GHz 80 MHz Full-ISM:* Native `bw_code=1` (`2442 MHz`, `2402–2482 MHz`) is the true 2.4 GHz analog LPF hardware ceiling (verified by forcing `0x83081000=0x83100000` at 320 MSps). Because Stock FW AGC can saturate when many Wi-Fi/BLE transmitters are simultaneously in-band across all 80 MHz, manual gain (e.g. `LNA=2, LPF=3, DIG=4`) is recommended for zero clipping.
+
 </details>
 
 ---
@@ -114,7 +116,7 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
-*(Pre-assembled `src/a9000_hook_bin.h` and prebuilt `gui/web/` WebGL2/WASM assets are checked in, so zero RISC-V or Node/npm tools are required to build or run. See [CONTRIBUTING.md](CONTRIBUTING.md) if modifying the firmware hook or WASM kernel.)*
+*(Pre-assembled `src/a9000_hook_bin.h` and prebuilt `gui/web/` WebGL2/WASM assets are checked in, so zero RISC-V or Node/npm tools are required to build or run. `ctest` executes four offline suites — C decoder/channel/API tests, WASM-SIMD128 DSP tests, HTTP/WebSocket server integration tests against `a9000_web -D`, and Python tool tests. See [CONTRIBUTING.md](CONTRIBUTING.md) if modifying the firmware hook or WASM kernel.)*
 
 Install system-wide (`liba9000sdr`, `pkg-config`, CLI tools, web assets, and SoapySDR module):
 ```bash
@@ -129,6 +131,7 @@ pkg-config --cflags --libs a9000sdr
 ### 1. Real-Time WebGL2 / WASM-SIMD128 GUI (`a9000_web`)
 ```bash
 # Live hardware mode (open http://127.0.0.1:8090 in your browser)
+# Tip: click the "2.4G-80" preset to view the entire 2.4 GHz Wi-Fi + BLE band at once!
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_web -H 127.0.0.1 -p 8090
 
 # Bind to LAN/Tailscale or launch directly in 2x2 MIMO mode
@@ -161,10 +164,14 @@ A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_scan -B 6g -l 0 -C
 </picture>
 
 ```bash
+# Full-ISM 2.4 GHz 80 MHz capture (all Wi-Fi Ch 1–13 + 40 BLE channels, manual gain)
+A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
+  -f 2442 -b 80 -s 160 -g 2,3,4 -F cs16 -n 200 -S -o ism_24g_80m.cs16
+
 # Phase-coherent 2x2 MIMO capture (-M) with independent per-chain gain (-g WF0, -G WF1)
 # Writes WF0 to mimo_24g.cf32 and WF1 to mimo_24g.cf32.ch1, printing |rho| and phase delta
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
-  -M -f 2437 -b 20 -s 40 -g 4,6,8 -G 4,6,8 -F cf32 -n 200 -S -o mimo_24g.cf32
+  -M -f 2442 -b 80 -s 80 -g 2,3,4 -G 2,3,4 -F cf32 -n 200 -S -o mimo_24g.cf32
 
 # SISO 6 GHz 160 MHz wideband capture (819,200 CF32 samples) + offline FFT plot
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \

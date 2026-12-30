@@ -109,7 +109,7 @@
 
   <rect x="758" y="344" width="324" height="46" rx="6" fill="#111622" stroke="#2c3950"/>
   <text x="920" y="363" text-anchor="middle" fill="#d6e0ea" font-size="10">Offline Plotters &amp; Automated Unit Tests</text>
-  <text x="920" y="379" text-anchor="middle" fill="#9fb0c0" font-size="9.5">a9000_spectrum.py · a9000_plot_scan.py · ctest (C + WASM)</text>
+  <text x="920" y="379" text-anchor="middle" fill="#9fb0c0" font-size="9.5">a9000_spectrum.py · a9000_plot_scan.py · ctest (C/WASM/Web/Py)</text>
 
   <!-- Dataflow Arrows -->
   <!-- RF -> ICAP -->
