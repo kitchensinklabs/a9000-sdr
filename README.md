@@ -1,14 +1,38 @@
-# a9000-sdr
+<p align="center">
+  <img src="docs/hero.png" alt="a9000-sdr — Tri-Band 2x2 MIMO USB 3.0 SDR" width="100%" />
+</p>
 
-Open-source wideband tri-band **2×2 MIMO** SDR driver, real-time **WebGL2 / WebAssembly SIMD128 GUI** (powered by [`whitehatgl`](https://github.com/jstockdale/whitehatrf)), panoramic spectrum scanner, CLI receiver, and SoapySDR plugin for the **Netgear Nighthawk A9000** (`A9000-100PAS`, BE6500 Wi-Fi 7 USB 3.0 adapter, MediaTek **MT7925U** Connac 3).
+<h1 align="center">a9000-sdr</h1>
+
+<p align="center">
+  <strong>Open-source wideband tri-band 2×2 MIMO SDR driver, real-time WebGL2 / WASM-SIMD128 GUI, panoramic spectrum scanner, CLI receiver, and SoapySDR plugin for the Netgear Nighthawk A9000 (MediaTek MT7925U Connac 3).</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/kitchensinklabs/a9000-sdr/actions/workflows/ci.yml"><img src="https://github.com/kitchensinklabs/a9000-sdr/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/kitchensinklabs/a9000-sdr/releases"><img src="https://img.shields.io/github/v/release/kitchensinklabs/a9000-sdr?color=4cc9f0" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-80ed99" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/bands-2.4%20%7C%205%20%7C%206%20GHz-f72585" alt="Tri-Band 2.4 / 5 / 6 GHz" />
+  <img src="https://img.shields.io/badge/MIMO-2%C3%972%20Phase--Coherent-f7b731" alt="2x2 Phase-Coherent MIMO" />
+</p>
 
 > **100% Volatile Operation:** Every operation runs strictly in RAM and volatile MMIO registers. Nothing is ever written to flash or eFuse. Unplugging the adapter restores stock Netgear Wi-Fi operation immediately.
 
-![a9000-sdr Live 2x2 MIMO WebGL2/WASM GUI](docs/gui_mimo_live.png)
-*Live phase-coherent 2×2 MIMO reception (`WF0 + WF1` @ 2437 MHz, 40 MSps/ch, `1,316 bursts/s`, `21.56 MB/s`, `drop 0`) in `a9000_web` with overlaid dual-chain spectrum, dual scrolling waterfalls, dual IQ constellations, and live zero-lag phase coherence compass (`whitehatgl` WebGL2 + WASM-SIMD128 DSP).*
+---
 
-![Netgear Nighthawk A9000 Tri-Band Panoramic Spectrum (2.4 / 5 / 6 GHz)](docs/triband_spectrum.png)
-*Live tri-band panoramic sweep (~4.3 s/sweep across 2.0 GHz of 2.4, 5, and 6 GHz spectrum) captured directly on a stock Netgear Nighthawk A9000 with `a9000_scan`.*
+## Real-Time WebGL2 / WebAssembly SIMD128 GUI (`a9000_web`)
+
+Powered by [`whitehatgl`](https://github.com/jstockdale/whitehatrf) (single-context WebGL2 with `R32F` GPU ring waterfalls, 16-tap max-reduction, instanced anti-aliased traces, and automatic Canvas 2D fallback) paired with a 5 KiB WebAssembly SIMD128 radix-4 FFT & MIMO cross-correlation kernel — served directly from a zero-dependency C11 HTTP/WebSocket server linked to `liba9000sdr`.
+
+### Phase-Coherent 2×2 MIMO Live View (`WF0 + WF1`)
+![a9000-sdr Live 2x2 MIMO WebGL2/WASM GUI](docs/gui_mimo_live.png)
+*Live phase-coherent 2×2 MIMO reception (`2437 MHz`, 40 MSps/ch, `1,316 bursts/s`, `21.56 MB/s`, `drop 0`) showing overlaid dual-chain spectrum, dual scrolling waterfalls, dual IQ constellations, and live zero-lag phase coherence compass (`|ρ(0)|`, `Δφ`, and `[-6..+6]` lag profile).*
+
+### Wideband 5 GHz SISO Live View (Spectrum + Peak Hold + Time-Domain I/Q + Constellation)
+![a9000-sdr Live 5 GHz SISO WebGL2/WASM GUI](docs/gui_siso_live.png)
+*Live 80 MHz 5 GHz UNII-1 capture (`5210 MHz`, 80 MSps `CS16`, `1,316 bursts/s`, `drop 0`) with live cyan average + amber Peak Hold, scrolling waterfall, time-domain I/Q waveform, and additive IQ constellation.*
+
+---
 
 ## Hardware Capabilities (Bench-Verified on Live Silicon)
 
@@ -17,13 +41,14 @@ Open-source wideband tri-band **2×2 MIMO** SDR driver, real-time **WebGL2 / Web
 | **Frequency Coverage** | **2.4 GHz** (2412–2484 MHz), **5 GHz** (5180–5885 MHz), **6 GHz** (5955–7115 MHz) |
 | **RF Channel Bandwidth** | **20 / 40 / 80 / 160 MHz** calibrated analog/digital passband (`±0.9 dB` flatness @ 160 MHz in 6 GHz) |
 | **ADC/DFE ICAP Sample Rate** | **40 / 80 / 160 / 320 MSps** (SISO) · **20 / 40 / 80 / 160 MSps per chain** (2×2 MIMO, 320 Mwords/s aggregate) |
-| **RX Channels & MIMO** | **1×1 SISO** (4,096 samples/burst) & **Phase-Coherent 2×2 MIMO** (`WF0 + WF1`, 2,048 samples/ch/burst, **`|ρ| = 0.9884 @ lag = 0`**, **`>54 dB`** per-chain gain isolation) |
-| **Burst Streaming** | Direct **PSE → USB 3.0 UDMA (`EP 0x84`)** via AndesCore N45 PMA-accelerated Stock-FW hook (~1,270 bursts/s `raw14`, ~2,115 bursts/s `cs8`, zero sequence drops) |
+| **RX Channels & MIMO** | **1×1 SISO** (4,096 samples/burst) & **Phase-Coherent 2×2 MIMO** (`WF0 + WF1`, 2,048 samples/ch/burst, **`\|ρ\| = 0.9884 @ lag = 0`**, **`>54 dB`** per-chain gain isolation) |
+| **Burst Streaming** | Direct **PSE → USB 3.0 UDMA (`EP 0x84`)** via AndesCore N45 PMA-accelerated Stock-FW hook (~1,270–1,365 bursts/s `raw14`, ~2,115 bursts/s `cs8`, zero drops) |
 | **Sample Formats** | `CS16` (14-bit scaled to `int16_t`), `CF32` (normalized float), `CS8` (on-chip packed 8-bit), `RAW14` |
 | **Manual RX Gain** | Independent per-chain (`WF0` & `WF1`) **LNA** (`0..5`), **LPF** (`0..8`), and **Digital** (`0..12`) stages (~30 dB monotonic range) + Auto AGC restore |
 | **Supported USB IDs** | `0846:9072` (Netgear A9000), `0846:9050` (Netgear A8500), `0e8d:7925` & `0e8d:6639` (MediaTek MT7925U) |
 
-### Tri-Band RF Bench Summary
+<details>
+<summary><strong>Tri-Band RF Bench Measurements (Live Silicon)</strong></summary>
 
 Measured live on a stock Netgear Nighthawk A9000 (`0846:9072`):
 
@@ -39,7 +64,25 @@ Measured live on a stock Netgear Nighthawk A9000 (`0846:9072`):
 | **6 GHz** | 6185 MHz (Ch 33/47) | 160 MHz | 160 MSps | SISO | 1.002 | **±0.9 dB** flatness across 160 MHz | 0 |
 | **6 GHz** | 6185 MHz (Ch 33/47) | 160 MHz | 320 MSps | SISO | 1.000 | **29.5 dB** symmetric stopband rejection | 0 |
 
-## Prerequisites
+</details>
+
+---
+
+## System Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/architecture-light.svg" />
+  <img alt="a9000-sdr End-to-End Silicon-to-Browser Architecture" src="docs/architecture-dark.svg" width="100%" />
+</picture>
+
+Instead of discarding MediaTek's tri-band VCO, DCOC, and I/Q calibration stack, `liba9000sdr` runs the official MT7925 WM firmware and loads a compact **1.2 KiB RV32IMC resident hook** (`firmware/stream_hook.S`) into unused WM ILM (`0x0090b000`). The hook temporarily maps ICAP SYSRAM (`0x00418000`) and PSE SRAM (`0xb0000000`) as write-back cacheable (`Mem_WB_WA`) via **AndesCore N45 hardware PMA** (6.87× faster read, **197.4 MB/s**) and enqueues bursts directly to **PSE HIF Q2 → USB 3.0 UDMA (`EP 0x84`)**.
+
+For full register tables, PMA details, and why Mode-1 (16 KiB) is hardware-optimal on MT7925U, see **[docs/architecture.md](docs/architecture.md)**.
+
+---
+
+## Prerequisites & Building
 
 ### 1. Stock MediaTek MT7925 Firmware (Not Included)
 This repository contains **zero proprietary firmware blobs**. Provide the standard MediaTek MT7925 firmware files from your Linux distribution (`linux-firmware`):
@@ -62,82 +105,77 @@ sudo cp udev/99-a9000-sdr.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-### 3. Build Dependencies
+### 3. Build, Test & Install
 ```bash
 sudo apt install build-essential cmake pkg-config libusb-1.0-0-dev libsoapysdr-dev soapysdr-tools
-```
-*(Optional, only needed if rebuilding `firmware/stream_hook.S`: `clang` + `lld` + `llvm-objcopy` with RISC-V target support. Pre-assembled `src/a9000_hook_bin.h` is checked in and generated directly from `firmware/stream_hook.S`.)*
 
-## Building, Testing & Installing
-
-```bash
-cmake -B build -S .
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
+*(Pre-assembled `src/a9000_hook_bin.h` and prebuilt `gui/web/` WebGL2/WASM assets are checked in, so zero RISC-V or Node/npm tools are required to build or run. See [CONTRIBUTING.md](CONTRIBUTING.md) if modifying the firmware hook or WASM kernel.)*
 
-Install the shared/static library, `pkg-config` manifest (`a9000sdr.pc`), CLI tools (`a9000_rx`, `a9000_scan`), Python plotters, and SoapySDR module system-wide:
+Install system-wide (`liba9000sdr`, `pkg-config`, CLI tools, web assets, and SoapySDR module):
 ```bash
 sudo cmake --install build
 pkg-config --cflags --libs a9000sdr
 ```
 
+---
+
 ## Quick Start
 
-### 1. Real-Time WebGL2 / WebAssembly SIMD128 GUI (`a9000_web`)
-Zero external runtime dependencies (native POSIX C11 HTTP + WebSocket server linked to `liba9000sdr`, serving a `whitehatgl` WebGL2 workspace with automatic Canvas 2D fallback and a 5 KiB WASM-SIMD128 FFT + MIMO coherence kernel):
+### 1. Real-Time WebGL2 / WASM-SIMD128 GUI (`a9000_web`)
 ```bash
 # Live hardware mode (open http://127.0.0.1:8090 in your browser)
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_web -H 127.0.0.1 -p 8090
 
-# Bind to LAN/Tailscale or start directly in 2x2 MIMO mode
+# Bind to LAN/Tailscale or launch directly in 2x2 MIMO mode
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_web -H 0.0.0.0 -p 8090 -M
 
 # Offline demo mode (synthetic tri-band + 2x2 MIMO RF without hardware attached)
 ./build/a9000_web -D -p 8090
 ```
-Features: live SISO & phase-coherent 2×2 MIMO views (overlaid WF0/WF1 spectrum, dual GPU waterfalls, dual IQ constellations, live phase compass & lag profile, one-click per-chain isolation test), live panoramic 2.4/5/6 GHz sweep mode, clickable Wi-Fi/BLE/UNII channel markers, and PNG snapshot export.
 
 ### 2. Panoramic Tri-Band Spectrum Scanner (`a9000_scan`)
-Sweep **all 2.0 GHz of 2.4 + 5 + 6 GHz spectrum** with a live ANSI 256-color terminal waterfall and export CSV + publication-grade PNG:
-```bash
-A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_scan \
-  -B all -n 40 -l 3 -C -o triband_scan.csv
 
-python3 tools/a9000_plot_scan.py triband_scan.csv -o triband_spectrum.png
-```
-Continuous single-band live waterfall (`-l 0`, press `Ctrl-C` to stop):
+![Netgear Nighthawk A9000 Tri-Band Panoramic Spectrum (2.4 / 5 / 6 GHz)](docs/triband_spectrum.png)
+*Live 3-sweep panoramic scan (~4.3 s/sweep across all 2.0 GHz of 2.4, 5, and 6 GHz spectrum) generated with `a9000_scan` + `a9000_plot_scan.py`.*
+
 ```bash
+# Sweep 2.4 + 5 + 6 GHz with live ANSI 256-color waterfall, CSV export, and PNG plot
+A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_scan -B all -n 40 -l 3 -C -o triband_scan.csv
+python3 tools/a9000_plot_scan.py triband_scan.csv -o triband_spectrum.png
+
+# Continuous single-band live terminal waterfall (-l 0, Ctrl-C to stop)
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_scan -B 6g -l 0 -C
 ```
 
-### 3. Wideband CLI Receiver (`a9000_rx`) — SISO & 2×2 MIMO
-Capture 200 coherent bursts (819,200 samples) of 160 MHz spectrum in the 6 GHz band (`6185 MHz`, `160 MSps`, `CF32`):
-```bash
-A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
-  -f 6185 -b 160 -s 160 -F cf32 -n 200 -S -o capture_6g.cf32
-```
+### 3. Phase-Coherent 2×2 MIMO & Wideband CLI Receiver (`a9000_rx`)
 
-**Phase-Coherent 2×2 MIMO Capture (`-M`)** with independent per-chain gain (`-g` for WF0, `-G` for WF1) and live zero-lag cross-correlation (`|ρ|` & phase `Δφ`):
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mimo-timing-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/mimo-timing-light.svg" />
+  <img alt="Phase-Coherent 2x2 MIMO Mode-1 Interleaving Pipeline" src="docs/mimo-timing-dark.svg" width="100%" />
+</picture>
+
 ```bash
-# Writes Ch0 (WF0) to mimo_24g.cf32 and Ch1 (WF1) to mimo_24g.cf32.ch1
+# Phase-coherent 2x2 MIMO capture (-M) with independent per-chain gain (-g WF0, -G WF1)
+# Writes WF0 to mimo_24g.cf32 and WF1 to mimo_24g.cf32.ch1, printing |rho| and phase delta
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
   -M -f 2437 -b 20 -s 40 -g 4,6,8 -G 4,6,8 -F cf32 -n 200 -S -o mimo_24g.cf32
-```
 
-Continuous streaming (`-n 0`, press `Ctrl-C` to stop cleanly in <100 ms and restore AGC):
-```bash
+# SISO 6 GHz 160 MHz wideband capture (819,200 CF32 samples) + offline FFT plot
 A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx \
-  -f 5210 -b 80 -s 80 -F cs8 -n 0 -S
-```
-
-### 4. Offline Spectrum Analyzer (`tools/a9000_spectrum.py`)
-```bash
+  -f 6185 -b 160 -s 160 -F cf32 -n 200 -S -o capture_6g.cf32
 python3 tools/a9000_spectrum.py capture_6g.cf32 -F cf32 -f 6185 -s 160 --fft 1024
+
+# Continuous streaming (-n 0, Ctrl-C stops cleanly in <100 ms and restores AGC)
+A9000_FW_DIR=~/.local/share/a9000-fw ./build/a9000_rx -f 5210 -b 80 -s 80 -F cs8 -n 0 -S
 ```
 
-### 5. SoapySDR Plugin (`driver=a9000`, 2 RX Channels)
-Exposes **2 phase-coherent RX channels** (`RX0 = WF0`, `RX1 = WF1`) with independent per-channel `LNA`/`LPF`/`DIG` gain and automatic SISO (`{0}`, MTU 4096) vs 2×2 MIMO (`{0, 1}`, MTU 2048) streaming:
+### 4. SoapySDR Plugin (`driver=a9000`, 2 RX Channels)
+Exposes **2 phase-coherent RX channels** (`RX0 = WF0`, `RX1 = WF1`) with independent per-channel `LNA`/`LPF`/`DIG` gain and automatic SISO (`{0}`, MTU 4096) vs 2×2 MIMO (`{0, 1}`, MTU 2048) streaming for GNU Radio, SDR++, and custom C++/Python apps:
 ```bash
 SOAPY_SDR_PLUGIN_PATH=./build/soapy A9000_FW_DIR=~/.local/share/a9000-fw \
   SoapySDRUtil --find="driver=a9000"
@@ -146,13 +184,13 @@ SOAPY_SDR_PLUGIN_PATH=./build/soapy A9000_FW_DIR=~/.local/share/a9000-fw \
   SoapySDRUtil --probe="driver=a9000"
 ```
 
-## Architecture & Internals
+---
 
-See [docs/architecture.md](docs/architecture.md) for the complete silicon-verified technical reference covering:
-- Stock-FW resident RV32IMC hook (`firmware/stream_hook.S`) & AndesCore N45 PMA (`Mem_WB_WA` + `L1D_WBINVAL_ALL`) acceleration
-- Direct PSE (`0x820c8000`) → USB 3.0 UDMA (`EP 0x84`) zero-copy packet enqueue
-- Mode-1 16 KiB SYSRAM bank-interleaved de-interleaving & `wr_ptr` ring rotation (plus why Mode-1 is hardware-optimal over Mode-0 on MT7925U)
-- Phase-coherent 2×2 MIMO dual-chain capture (`0x830a101c`, `0x830ad448/44c`) and independent WF0/WF1 manual gain register maps
+## Documentation & Community
+
+- **[docs/architecture.md](docs/architecture.md)** — Deep technical reference (AndesCore N45 PMA, direct PSE enqueue, SYSRAM bank de-interleaving, 2×2 MIMO register map, Mode-0 vs Mode-1 silicon proof)
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Build instructions for the RV32IMC hook, WASM-SIMD128 kernel, and pull request guidelines
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history
 
 ## License & Credits
 

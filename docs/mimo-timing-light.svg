@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 260" width="1120" height="260" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+  <defs>
+    <marker id="mArrL" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1a7f37"/>
+    </marker>
+    <marker id="mCyanL" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0969da"/>
+    </marker>
+    <marker id="mPinkL" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#bf3989"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="260" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="24" y="28" fill="#1f2328" font-size="13.5" font-weight="700">Phase-Coherent 2×2 MIMO Mode-1 ICAP Interleaving &amp; Zero-Skew Pipeline</text>
+  <text x="1096" y="28" text-anchor="end" fill="#0969da" font-size="11" font-weight="700">Verified Live: |ρ| = 0.9884 @ lag = 0 · &gt;54 dB Isolation</text>
+
+  <rect x="24" y="52" width="180" height="72" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.4"/>
+  <text x="114" y="73" text-anchor="middle" fill="#0969da" font-size="11.5" font-weight="700">Antenna 0 · WF0</text>
+  <text x="114" y="91" text-anchor="middle" fill="#1f2328" font-size="10">0x830ad448 = tap448</text>
+  <text x="114" y="108" text-anchor="middle" fill="#57606a" font-size="9.5">20 / 40 / 80 / 160 MSps</text>
+
+  <rect x="24" y="142" width="180" height="72" rx="6" fill="#ffeff7" stroke="#bf3989" stroke-width="1.4"/>
+  <text x="114" y="163" text-anchor="middle" fill="#bf3989" font-size="11.5" font-weight="700">Antenna 1 · WF1</text>
+  <text x="114" y="181" text-anchor="middle" fill="#1f2328" font-size="10">0x830ad44c = tap448</text>
+  <text x="114" y="198" text-anchor="middle" fill="#57606a" font-size="9.5">Shared LO · Zero Skew</text>
+
+  <rect x="246" y="52" width="320" height="162" rx="6" fill="#f6f8fa" stroke="#9a6700" stroke-width="1.4"/>
+  <text x="406" y="73" text-anchor="middle" fill="#9a6700" font-size="11.5" font-weight="700">Mode-1 16 KiB Ring (4,096 × 32-bit Words)</text>
+  <text x="406" y="90" text-anchor="middle" fill="#57606a" font-size="9.5">0x830a101c = 0xf0000000 · Bus = 2 × per-ch rate (40–320 Mwords/s)</text>
+
+  <g transform="translate(262, 104)">
+    <rect x="0" y="0" width="46" height="36" rx="4" fill="#ddf4ff" stroke="#0969da"/>
+    <text x="23" y="15" text-anchor="middle" fill="#0969da" font-size="9.5" font-weight="700">w[0]</text>
+    <text x="23" y="29" text-anchor="middle" fill="#1f2328" font-size="9">WF0[0]</text>
+
+    <rect x="50" y="0" width="46" height="36" rx="4" fill="#ffeff7" stroke="#bf3989"/>
+    <text x="73" y="15" text-anchor="middle" fill="#bf3989" font-size="9.5" font-weight="700">w[1]</text>
+    <text x="73" y="29" text-anchor="middle" fill="#1f2328" font-size="9">WF1[0]</text>
+
+    <rect x="100" y="0" width="46" height="36" rx="4" fill="#ddf4ff" stroke="#0969da"/>
+    <text x="123" y="15" text-anchor="middle" fill="#0969da" font-size="9.5" font-weight="700">w[2]</text>
+    <text x="123" y="29" text-anchor="middle" fill="#1f2328" font-size="9">WF0[1]</text>
+
+    <rect x="150" y="0" width="46" height="36" rx="4" fill="#ffeff7" stroke="#bf3989"/>
+    <text x="173" y="15" text-anchor="middle" fill="#bf3989" font-size="9.5" font-weight="700">w[3]</text>
+    <text x="173" y="29" text-anchor="middle" fill="#1f2328" font-size="9">WF1[1]</text>
+
+    <text x="215" y="22" text-anchor="middle" fill="#57606a" font-size="12">···</text>
+
+    <rect x="234" y="0" width="54" height="36" rx="4" fill="#ffeff7" stroke="#bf3989"/>
+    <text x="261" y="15" text-anchor="middle" fill="#bf3989" font-size="9" font-weight="700">w[4095]</text>
+    <text x="261" y="29" text-anchor="middle" fill="#1f2328" font-size="8.5">WF1[2047]</text>
+  </g>
+  <text x="406" y="164" text-anchor="middle" fill="#1f2328" font-size="10">Word Format: (I[13:0] &lt;&lt; 16) | Q[13:0] (top2_nz == 0)</text>
+  <text x="406" y="182" text-anchor="middle" fill="#57606a" font-size="9.5">Bank De-Interleave + wr_ptr Rotation in liba9000sdr</text>
+  <text x="406" y="199" text-anchor="middle" fill="#1a7f37" font-size="9.5">Full 4096-word fill: 112 / 60 / 32 / 18 µs</text>
+
+  <rect x="608" y="52" width="224" height="72" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.4"/>
+  <text x="720" y="74" text-anchor="middle" fill="#0969da" font-size="11" font-weight="700">Planar Ch0 Buffer (Even)</text>
+  <text x="720" y="92" text-anchor="middle" fill="#1f2328" font-size="10">2,048 samples · WF0[0..2047]</text>
+  <text x="720" y="109" text-anchor="middle" fill="#57606a" font-size="9.5">Soapy buffs[0] · a9000_rx &lt;out&gt;</text>
+
+  <rect x="608" y="142" width="224" height="72" rx="6" fill="#ffeff7" stroke="#bf3989" stroke-width="1.4"/>
+  <text x="720" y="164" text-anchor="middle" fill="#bf3989" font-size="11" font-weight="700">Planar Ch1 Buffer (Odd)</text>
+  <text x="720" y="182" text-anchor="middle" fill="#1f2328" font-size="10">2,048 samples · WF1[0..2047]</text>
+  <text x="720" y="199" text-anchor="middle" fill="#57606a" font-size="9.5">Soapy buffs[1] · a9000_rx &lt;out&gt;.ch1</text>
+
+  <rect x="872" y="52" width="224" height="162" rx="6" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.4"/>
+  <text x="984" y="75" text-anchor="middle" fill="#1a7f37" font-size="11.5" font-weight="700">Phase-Coherent DSP</text>
+  <text x="984" y="99" text-anchor="middle" fill="#1f2328" font-size="10">• AoA / Direction Finding</text>
+  <text x="984" y="119" text-anchor="middle" fill="#1f2328" font-size="10">• 2-Element Beamforming</text>
+  <text x="984" y="139" text-anchor="middle" fill="#1f2328" font-size="10">• Live |ρ(τ)| &amp; Δφ Compass</text>
+  <text x="984" y="159" text-anchor="middle" fill="#1f2328" font-size="10">• Interference Nulling</text>
+  <text x="984" y="195" text-anchor="middle" fill="#1a7f37" font-size="10" font-weight="700">Zero Sample Skew Verified</text>
+
+  <text x="560" y="242" text-anchor="middle" fill="#57606a" font-size="10">Both chains share a single PLL/LO and simultaneous ADC clock edge — independent LNA/LPF/DIG gain per chain with exact AGC restore</text>
+
+  <line x1="204" y1="88" x2="242" y2="88" stroke="#0969da" stroke-width="2" marker-end="url(#mCyanL)"/>
+  <line x1="204" y1="178" x2="242" y2="178" stroke="#bf3989" stroke-width="2" marker-end="url(#mPinkL)"/>
+  <line x1="566" y1="88" x2="604" y2="88" stroke="#0969da" stroke-width="2" marker-end="url(#mCyanL)"/>
+  <line x1="566" y1="178" x2="604" y2="178" stroke="#bf3989" stroke-width="2" marker-end="url(#mPinkL)"/>
+  <line x1="832" y1="88" x2="868" y2="112" stroke="#1a7f37" stroke-width="1.8" marker-end="url(#mArrL)"/>
+  <line x1="832" y1="178" x2="868" y2="154" stroke="#1a7f37" stroke-width="1.8" marker-end="url(#mArrL)"/>
+</svg>

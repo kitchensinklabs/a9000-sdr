@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="1120" height="430" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+  <defs>
+    <marker id="arrCyanL" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrPinkL" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#bf3989"/>
+    </marker>
+    <marker id="arrGreenL" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1a7f37"/>
+    </marker>
+    <marker id="arrAmberL" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#9a6700"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="430" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+
+  <text x="24" y="30" fill="#1f2328" font-size="14" font-weight="700">a9000-sdr — End-to-End Silicon-to-Browser Architecture (MT7925U Connac 3)</text>
+  <text x="1096" y="30" text-anchor="end" fill="#1a7f37" font-size="11" font-weight="700">100% Volatile RAM/MMIO · Zero Flash Writes</text>
+
+  <!-- Zone 1 -->
+  <rect x="20" y="48" width="690" height="360" rx="8" fill="#f6f8fa" stroke="#afb8c1" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="34" y="68" fill="#57606a" font-size="11" font-weight="700">NETGEAR NIGHTHAWK A9000 (USB 0846:9072 · MEDIATEK MT7925U)</text>
+
+  <rect x="36" y="84" width="182" height="156" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1.4"/>
+  <text x="127" y="104" text-anchor="middle" fill="#0969da" font-size="12" font-weight="700">Tri-Band 2×2 RFIC</text>
+  <text x="127" y="121" text-anchor="middle" fill="#1f2328" font-size="10.5">2.4 / 5 / 6 GHz Shared LO</text>
+  <text x="127" y="137" text-anchor="middle" fill="#57606a" font-size="10">20 / 40 / 80 / 160 MHz BW</text>
+  <rect x="48" y="150" width="158" height="34" rx="4" fill="#ddf4ff" stroke="#54aeff"/>
+  <text x="127" y="165" text-anchor="middle" fill="#0969da" font-size="10" font-weight="700">WF0 (Ch0) · 0x8300_0000</text>
+  <text x="127" y="178" text-anchor="middle" fill="#57606a" font-size="9.5">LNA 0..5 · LPF 0..8 · DIG 0..12</text>
+  <rect x="48" y="192" width="158" height="34" rx="4" fill="#ffeff7" stroke="#ff80c8"/>
+  <text x="127" y="207" text-anchor="middle" fill="#bf3989" font-size="10" font-weight="700">WF1 (Ch1) · 0x8301_0000</text>
+  <text x="127" y="220" text-anchor="middle" fill="#57606a" font-size="9.5">LNA 0..5 · LPF 0..8 · DIG 0..12</text>
+
+  <rect x="256" y="84" width="204" height="156" rx="6" fill="#ffffff" stroke="#9a6700" stroke-width="1.4"/>
+  <text x="358" y="104" text-anchor="middle" fill="#9a6700" font-size="12" font-weight="700">DFE ADC + ICAP Mode-1</text>
+  <text x="358" y="121" text-anchor="middle" fill="#1f2328" font-size="10.5">SYSRAM 0x00418000 (16 KiB)</text>
+  <text x="358" y="137" text-anchor="middle" fill="#57606a" font-size="10">4,096 × 14-bit Complex I/Q</text>
+  <rect x="268" y="150" width="180" height="34" rx="4" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="358" y="164" text-anchor="middle" fill="#1f2328" font-size="10">SISO: 40–320 MSps (4096)</text>
+  <text x="358" y="178" text-anchor="middle" fill="#57606a" font-size="9.5">0x830a101c = 0x70000000</text>
+  <rect x="268" y="192" width="180" height="34" rx="4" fill="#ffeff7" stroke="#ff80c8"/>
+  <text x="358" y="206" text-anchor="middle" fill="#bf3989" font-size="10">2×2 MIMO: 20–160 MSps/ch</text>
+  <text x="358" y="220" text-anchor="middle" fill="#57606a" font-size="9.5">0x830a101c = 0xf0000000</text>
+
+  <rect x="498" y="84" width="196" height="156" rx="6" fill="#ffffff" stroke="#1a7f37" stroke-width="1.4"/>
+  <text x="596" y="104" text-anchor="middle" fill="#1a7f37" font-size="12" font-weight="700">AndesCore N45 WM CPU</text>
+  <text x="596" y="121" text-anchor="middle" fill="#1f2328" font-size="10.5">RV32IMC Hook @ 0x0090b000</text>
+  <text x="596" y="137" text-anchor="middle" fill="#57606a" font-size="10">Stock FW Intact (Cal/PLL)</text>
+  <rect x="510" y="150" width="172" height="34" rx="4" fill="#dafbe1" stroke="#4ac26b"/>
+  <text x="596" y="164" text-anchor="middle" fill="#1a7f37" font-size="10">PMA Mem_WB_WA + L1D</text>
+  <text x="596" y="178" text-anchor="middle" fill="#57606a" font-size="9.5">197.4 MB/s read (6.87×)</text>
+  <rect x="510" y="192" width="172" height="34" rx="4" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="596" y="206" text-anchor="middle" fill="#1f2328" font-size="10">raw14 (16K) / cs8 (8K)</text>
+  <text x="596" y="220" text-anchor="middle" fill="#57606a" font-size="9.5">30 ms Backpressure Auto-Exit</text>
+
+  <rect x="36" y="274" width="320" height="116" rx="6" fill="#ffffff" stroke="#afb8c1" stroke-width="1.2"/>
+  <text x="196" y="295" text-anchor="middle" fill="#1f2328" font-size="11.5" font-weight="700">Stock FW Control Plane</text>
+  <text x="196" y="314" text-anchor="middle" fill="#57606a" font-size="10">EP0 Vendor R/W (0x63 / 0x66): ILM Hook &amp; Mailbox</text>
+  <text x="196" y="332" text-anchor="middle" fill="#57606a" font-size="10">EP 0x08 Bulk OUT: UNI_CMD 0x24 Tune · 0x0d PHY Reg</text>
+  <text x="196" y="350" text-anchor="middle" fill="#57606a" font-size="10">UNI_CMD 0x8a Slot Patch -> Streaming Entry</text>
+  <text x="196" y="372" text-anchor="middle" fill="#1a7f37" font-size="10">Retains Factory VCO, DCOC, I/Q &amp; Tri-Band Cal</text>
+
+  <rect x="394" y="274" width="300" height="116" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1.4"/>
+  <text x="544" y="295" text-anchor="middle" fill="#0969da" font-size="12" font-weight="700">PSE SRAM → USB 3.0 UDMA</text>
+  <text x="544" y="314" text-anchor="middle" fill="#1f2328" font-size="10.5">Direct PSE 0x820c8000 → HIF Q2 (Zero Copy)</text>
+  <text x="544" y="332" text-anchor="middle" fill="#57606a" font-size="10">EP 0x84 Bulk IN · 32 Async URBs (64 KiB each)</text>
+  <text x="544" y="350" text-anchor="middle" fill="#1a7f37" font-size="10.5" font-weight="700">384 MB/s UDMA Ceiling · 0 Sequence Drops</text>
+  <text x="544" y="372" text-anchor="middle" fill="#57606a" font-size="9.5">~1,270–1,365 bursts/s raw14 · ~2,115 bursts/s cs8</text>
+
+  <!-- Zone 2 -->
+  <rect x="740" y="48" width="360" height="360" rx="8" fill="#f6f8fa" stroke="#afb8c1" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="754" y="68" fill="#57606a" font-size="11" font-weight="700">LINUX HOST · OPEN-SOURCE TOOLCHAIN</text>
+
+  <rect x="758" y="84" width="324" height="82" rx="6" fill="#ddf4ff" stroke="#0969da" stroke-width="1.4"/>
+  <text x="920" y="106" text-anchor="middle" fill="#0969da" font-size="13" font-weight="700">liba9000sdr (C11 · libusb-1.0)</text>
+  <text x="920" y="124" text-anchor="middle" fill="#1f2328" font-size="10">Bank De-Interleave · wr_ptr Ring Rotate · CS16/CF32/CS8</text>
+  <text x="920" y="140" text-anchor="middle" fill="#57606a" font-size="10">SISO (4096) &amp; Planar 2×2 MIMO (2048/ch) · Auto AGC Restore</text>
+  <text x="920" y="156" text-anchor="middle" fill="#1a7f37" font-size="9.5">Multi-VID/PID: 0846:9072 · 0846:9050 · 0e8d:7925 · 0e8d:6639</text>
+
+  <rect x="758" y="190" width="324" height="72" rx="6" fill="#ffeff7" stroke="#bf3989" stroke-width="1.4"/>
+  <text x="920" y="210" text-anchor="middle" fill="#bf3989" font-size="11.5" font-weight="700">a9000_web → WebGL2 / WASM-SIMD128 GUI</text>
+  <text x="920" y="227" text-anchor="middle" fill="#1f2328" font-size="10">whitehatgl R32F GPU Waterfall + 5 KiB SIMD128 FFT</text>
+  <text x="920" y="244" text-anchor="middle" fill="#57606a" font-size="9.5">Live SISO · 2×2 MIMO Phase Compass · Panoramic Scan</text>
+
+  <rect x="758" y="274" width="156" height="58" rx="6" fill="#ffffff" stroke="#1a7f37" stroke-width="1.3"/>
+  <text x="836" y="294" text-anchor="middle" fill="#1a7f37" font-size="11" font-weight="700">SoapySDR 0.8</text>
+  <text x="836" y="310" text-anchor="middle" fill="#1f2328" font-size="9.5">driver=a9000 (2 Rx)</text>
+  <text x="836" y="323" text-anchor="middle" fill="#57606a" font-size="9">GNU Radio · SDR++</text>
+
+  <rect x="926" y="274" width="156" height="58" rx="6" fill="#ffffff" stroke="#9a6700" stroke-width="1.3"/>
+  <text x="1004" y="294" text-anchor="middle" fill="#9a6700" font-size="11" font-weight="700">CLI &amp; Scanner</text>
+  <text x="1004" y="310" text-anchor="middle" fill="#1f2328" font-size="9.5">a9000_rx (-M MIMO)</text>
+  <text x="1004" y="323" text-anchor="middle" fill="#57606a" font-size="9">a9000_scan (2.4/5/6G)</text>
+
+  <rect x="758" y="344" width="324" height="46" rx="6" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="920" y="363" text-anchor="middle" fill="#1f2328" font-size="10">Offline Plotters &amp; Automated Unit Tests</text>
+  <text x="920" y="379" text-anchor="middle" fill="#57606a" font-size="9.5">a9000_spectrum.py · a9000_plot_scan.py · ctest (C + WASM)</text>
+
+  <!-- Arrows -->
+  <line x1="218" y1="162" x2="252" y2="162" stroke="#0969da" stroke-width="2" marker-end="url(#arrCyanL)"/>
+  <line x1="218" y1="208" x2="252" y2="208" stroke="#bf3989" stroke-width="2" marker-end="url(#arrPinkL)"/>
+  <line x1="460" y1="162" x2="494" y2="162" stroke="#9a6700" stroke-width="2" marker-end="url(#arrAmberL)"/>
+  <line x1="596" y1="240" x2="596" y2="270" stroke="#1a7f37" stroke-width="2" marker-end="url(#arrGreenL)"/>
+  <path d="M 694 332 L 725 332 L 725 125 L 754 125" fill="none" stroke="#0969da" stroke-width="2.2" marker-end="url(#arrCyanL)"/>
+  <rect x="716" y="158" width="18" height="128" rx="4" fill="#ffffff" stroke="#0969da" stroke-opacity="0.45"/>
+  <text x="725" y="222" text-anchor="middle" dominant-baseline="middle" fill="#0969da" font-size="9.5" font-weight="700" transform="rotate(-90 725 222)">USB 3.0 SUPER-SPEED</text>
+  <line x1="920" y1="166" x2="920" y2="186" stroke="#bf3989" stroke-width="1.8" marker-end="url(#arrPinkL)"/>
+  <path d="M 790 166 L 790 176 L 749 176 L 749 303 L 754 303" fill="none" stroke="#1a7f37" stroke-width="1.6" marker-end="url(#arrGreenL)"/>
+  <path d="M 1050 166 L 1050 176 L 1091 176 L 1091 303 L 1086 303" fill="none" stroke="#9a6700" stroke-width="1.6" marker-end="url(#arrAmberL)"/>
+</svg>

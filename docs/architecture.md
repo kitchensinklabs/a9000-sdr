@@ -4,6 +4,12 @@ This document records the silicon-verified architecture of `liba9000sdr` on the 
 
 ## 1. System Overview
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="architecture-light.svg" />
+  <img alt="a9000-sdr End-to-End Silicon-to-Browser Architecture" src="architecture-dark.svg" width="100%" />
+</picture>
+
 Unlike PCIe Connac 3 adapters that stream via WFDMA0 host rings, the USB 3.0 MT7925U routes bulk packets directly through **PSE (`0x820c8000`) → UDMA (`0x74000000`) → USB Bulk IN (`EP 0x84`)**.
 
 Rather than replacing the entire MediaTek radio calibration stack, `liba9000sdr` runs the official MT7925 WM firmware (retaining full 2.4 / 5 / 6 GHz PLL, VCO, DCOC, I/Q calibration, and tri-band filter selection) and loads a compact **1.2 KiB RV32IMC resident hook** into unused WM ILM (`0x0090b000`):
@@ -90,6 +96,12 @@ Snapshotted after tuning so disabling manual gain restores the exact calibrated 
 Verified live monotonic range: **+29.9 dB** (`LNA=0,LPF=0,DIG=0` to `LNA=5,LPF=8,DIG=12`), with exact `0.03 dB` AGC baseline restoration.
 
 ## 6. Phase-Coherent 2×2 MIMO Capture (`WF0` + `WF1`)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="mimo-timing-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="mimo-timing-light.svg" />
+  <img alt="Phase-Coherent 2x2 MIMO Interleaving Pipeline" src="mimo-timing-dark.svg" width="100%" />
+</picture>
 
 The Netgear A9000 integrates two phase-locked tri-band RF front-ends sharing a single LO (`WF0` = Chain 0, `WF1` = Chain 1). Reversing Stock FW's `halICapSetCaptureNode` (`0xe00b417a`) uncovered the exact dual-chain Mode-1 hardware interleave path:
 
