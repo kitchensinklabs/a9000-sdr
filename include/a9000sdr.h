@@ -25,8 +25,19 @@ extern "C" {
 
 #define A9000_USB_VID_NETGEAR   0x0846u
 #define A9000_USB_PID_A9000     0x9072u
+#define A9000_USB_PID_A8500     0x9050u
+#define A9000_USB_VID_MEDIATEK  0x0e8du
+#define A9000_USB_PID_MT7925    0x7925u
+#define A9000_USB_PID_MT6639    0x6639u
 
-#define A9000_BURST_SAMPLES     4096u  /* 16 KiB Mode-1 ICAP ring = 4096 complex samples */
+#define A9000_BURST_SAMPLES      4096u  /* SISO Mode-1 ICAP ring = 4096 complex samples */
+#define A9000_MIMO_BURST_SAMPLES 2048u  /* 2x2 MIMO Mode-1 ring  = 2048 complex samples/channel */
+#define A9000_MAX_CHANNELS       2u
+
+typedef enum {
+    A9000_RX_SISO_CH0 = 0, /* Single-chain WF0 (4096 samples/burst) */
+    A9000_RX_MIMO_2X2 = 1, /* Phase-coherent dual-chain WF0 + WF1 (2048 samples/ch/burst, planar) */
+} a9000_rx_mode_t;
 
 typedef struct a9000_dev a9000_dev_t;
 
@@ -69,10 +80,13 @@ typedef struct {
     uint32_t burst_seq;
     uint16_t wr_ptr;
     uint8_t  is_cs8;
-    uint8_t  reserved;
+    uint8_t  num_channels; /* 1 = SISO (4096 samples), 2 = 2x2 MIMO planar [ch0][ch1] (2048/ch) */
 } a9000_burst_meta_t;
 
-/* Callback invoked for each de-interleaved, ring-rotated 4096-sample burst.
+/* Callback invoked for each de-interleaved, ring-rotated burst.
+ * In SISO mode: num_samples == 4096, samples points to 4096 complex samples (WF0).
+ * In 2x2 MIMO mode: num_samples == 2048 (per channel), samples holds two contiguous
+ * planar channel buffers: [ch0: 2048 samples][ch1: 2048 samples].
  * Return 0 to continue streaming, non-zero to request clean stop. */
 typedef int (*a9000_rx_cb_t)(const void *samples, size_t num_samples,
                              const a9000_burst_meta_t *meta, void *user_data);
@@ -102,14 +116,26 @@ int a9000_set_frequency(a9000_dev_t *dev, uint64_t freq_hz, uint32_t bw_hz,
 uint64_t a9000_get_frequency(const a9000_dev_t *dev);
 uint32_t a9000_get_bandwidth(const a9000_dev_t *dev);
 
-/* Select ADC/DFE ICAP sample rate: 40e6, 80e6, 160e6, or 320e6 Hz. */
+/* Select per-chain ADC/DFE ICAP sample rate:
+ * SISO: 40e6, 80e6, 160e6, or 320e6 Hz; 2x2 MIMO: 20e6, 40e6, 80e6, or 160e6 Hz/ch. */
 int a9000_set_sample_rate(a9000_dev_t *dev, uint32_t rate_hz);
 uint32_t a9000_get_sample_rate(const a9000_dev_t *dev);
 
-/* Enable or disable manual RX gain override (false restores unforced AGC baseline). */
+/* Select SISO (WF0) or phase-coherent 2x2 MIMO (WF0 + WF1) capture mode. */
+int a9000_set_rx_mode(a9000_dev_t *dev, a9000_rx_mode_t mode);
+a9000_rx_mode_t a9000_get_rx_mode(const a9000_dev_t *dev);
+
+/* Enable or disable manual RX gain override (false restores unforced AGC baseline).
+ * Unsuffixed functions control Channel 0 (and in SISO mode, the active chain).
+ * *_ch variants independently control Channel 0 (WF0) or Channel 1 (WF1). */
 int a9000_set_gain_manual(a9000_dev_t *dev, bool manual);
 int a9000_set_gain(a9000_dev_t *dev, const a9000_gain_t *gain);
 int a9000_get_gain(const a9000_dev_t *dev, bool *manual_out, a9000_gain_t *gain_out);
+
+int a9000_set_gain_manual_ch(a9000_dev_t *dev, uint8_t ch, bool manual);
+int a9000_set_gain_ch(a9000_dev_t *dev, uint8_t ch, const a9000_gain_t *gain);
+int a9000_get_gain_ch(const a9000_dev_t *dev, uint8_t ch,
+                      bool *manual_out, a9000_gain_t *gain_out);
 
 /* ---- Streaming ---- */
 
@@ -137,6 +163,17 @@ uint32_t a9000_decode_burst_raw14(const uint8_t raw16k[16384], uint16_t wr_ptr,
 /* De-interleave and rotate one 8 KiB on-chip cs8 burst into 4096 samples. */
 void a9000_decode_burst_cs8(const uint8_t raw8k[8192], uint16_t wr_ptr,
                             a9000_format_t out_fmt, void *out_buf);
+
+/* De-interleave one 16 KiB raw Mode-1 2x2 MIMO burst into planar ch0 (WF0, 2048 samples)
+ * and ch1 (WF1, 2048 samples). Returns count of words with non-zero top-2 bits. */
+uint32_t a9000_decode_burst_raw14_mimo(const uint8_t raw16k[16384], uint16_t wr_ptr,
+                                       a9000_format_t out_fmt,
+                                       void *out_ch0, void *out_ch1);
+
+/* De-interleave one 8 KiB on-chip cs8 2x2 MIMO burst into planar ch0 & ch1 (2048 each). */
+void a9000_decode_burst_cs8_mimo(const uint8_t raw8k[8192], uint16_t wr_ptr,
+                                 a9000_format_t out_fmt,
+                                 void *out_ch0, void *out_ch1);
 
 const char *a9000_strerror(int err);
 

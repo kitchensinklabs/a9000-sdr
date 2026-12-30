@@ -194,10 +194,123 @@ static void test_decode_cs8(void) {
     }
 }
 
+static void test_decode_raw14_mimo(void) {
+    static int16_t interleaved[A9000_BURST_SAMPLES * 2];
+    static int16_t exp_ch0[A9000_MIMO_BURST_SAMPLES * 2];
+    static int16_t exp_ch1[A9000_MIMO_BURST_SAMPLES * 2];
+    static uint8_t raw16k[16384];
+    static int16_t r0[A9000_MIMO_BURST_SAMPLES * 2], r1[A9000_MIMO_BURST_SAMPLES * 2];
+    static float   f0[A9000_MIMO_BURST_SAMPLES * 2], f1[A9000_MIMO_BURST_SAMPLES * 2];
+    static int8_t  b0[A9000_MIMO_BURST_SAMPLES * 2], b1[A9000_MIMO_BURST_SAMPLES * 2];
+
+    for (uint32_t n = 0; n < A9000_MIMO_BURST_SAMPLES; ++n) {
+        int16_t i0 = (int16_t)(((int32_t)(n * 9u + 11u) % 16384) - 8192);
+        int16_t q0 = (int16_t)(((int32_t)(n * 15u + 77u) % 16384) - 8192);
+        int16_t i1 = (int16_t)(((int32_t)(n * 17u + 3001u) % 16384) - 8192);
+        int16_t q1 = (int16_t)(((int32_t)(n * 23u + 5003u) % 16384) - 8192);
+        exp_ch0[n * 2u + 0u] = i0; exp_ch0[n * 2u + 1u] = q0;
+        exp_ch1[n * 2u + 0u] = i1; exp_ch1[n * 2u + 1u] = q1;
+        /* Even chronological word = WF0 (ch0), Odd chronological word = WF1 (ch1) */
+        interleaved[(n * 2u + 0u) * 2u + 0u] = i0;
+        interleaved[(n * 2u + 0u) * 2u + 1u] = q0;
+        interleaved[(n * 2u + 1u) * 2u + 0u] = i1;
+        interleaved[(n * 2u + 1u) * 2u + 1u] = q1;
+    }
+
+    const uint16_t wr_ptr = 0x05a7u;
+    encode_raw14_sysram(interleaved, wr_ptr, raw16k);
+
+    CHECK(a9000_decode_burst_raw14_mimo(raw16k, wr_ptr, A9000_FMT_RAW14, r0, r1) == 0u);
+    CHECK(memcmp(r0, exp_ch0, sizeof(exp_ch0)) == 0);
+    CHECK(memcmp(r1, exp_ch1, sizeof(exp_ch1)) == 0);
+
+    CHECK(a9000_decode_burst_raw14_mimo(raw16k, wr_ptr, A9000_FMT_CS16, r0, r1) == 0u);
+    for (uint32_t k = 0; k < A9000_MIMO_BURST_SAMPLES * 2u; ++k) {
+        CHECK(r0[k] == (int16_t)(exp_ch0[k] << 2));
+        CHECK(r1[k] == (int16_t)(exp_ch1[k] << 2));
+    }
+
+    CHECK(a9000_decode_burst_raw14_mimo(raw16k, wr_ptr, A9000_FMT_CF32, f0, f1) == 0u);
+    for (uint32_t k = 0; k < A9000_MIMO_BURST_SAMPLES * 2u; ++k) {
+        CHECK(fabsf(f0[k] - (float)exp_ch0[k] / 8192.0f) < 1e-6f);
+        CHECK(fabsf(f1[k] - (float)exp_ch1[k] / 8192.0f) < 1e-6f);
+    }
+
+    CHECK(a9000_decode_burst_raw14_mimo(raw16k, wr_ptr, A9000_FMT_CS8, b0, b1) == 0u);
+    for (uint32_t k = 0; k < A9000_MIMO_BURST_SAMPLES * 2u; ++k) {
+        CHECK(b0[k] == (int8_t)(exp_ch0[k] >> 6));
+        CHECK(b1[k] == (int8_t)(exp_ch1[k] >> 6));
+    }
+
+    /* Inject top-2-bit corruption in one even word and one odd word */
+    raw16k[3] |= 0x40u;
+    raw16k[7] |= 0x80u;
+    CHECK(a9000_decode_burst_raw14_mimo(raw16k, wr_ptr, A9000_FMT_RAW14, r0, r1) == 2u);
+}
+
+static void test_decode_cs8_mimo(void) {
+    static int8_t exp_ch0[A9000_MIMO_BURST_SAMPLES * 2];
+    static int8_t exp_ch1[A9000_MIMO_BURST_SAMPLES * 2];
+    static uint8_t raw8k[8192];
+    static int8_t  b0[A9000_MIMO_BURST_SAMPLES * 2], b1[A9000_MIMO_BURST_SAMPLES * 2];
+    static float   f0[A9000_MIMO_BURST_SAMPLES * 2], f1[A9000_MIMO_BURST_SAMPLES * 2];
+    static int16_t s0[A9000_MIMO_BURST_SAMPLES * 2], s1[A9000_MIMO_BURST_SAMPLES * 2];
+
+    const uint16_t wr_ptr = 0x0c34u;
+    uint32_t start = ((uint32_t)(wr_ptr >> 2) << 2) & (A9000_BURST_SAMPLES - 1u);
+    uint16_t ring[A9000_BURST_SAMPLES];
+
+    for (uint32_t n = 0; n < A9000_MIMO_BURST_SAMPLES; ++n) {
+        int8_t i0 = (int8_t)(((int32_t)(n * 3u + 5u) % 256) - 128);
+        int8_t q0 = (int8_t)(((int32_t)(n * 7u + 19u) % 256) - 128);
+        int8_t i1 = (int8_t)(((int32_t)(n * 11u + 61u) % 256) - 128);
+        int8_t q1 = (int8_t)(((int32_t)(n * 13u + 97u) % 256) - 128);
+        exp_ch0[n * 2u + 0u] = i0; exp_ch0[n * 2u + 1u] = q0;
+        exp_ch1[n * 2u + 0u] = i1; exp_ch1[n * 2u + 1u] = q1;
+        ring[(start + n * 2u + 0u) & (A9000_BURST_SAMPLES - 1u)] =
+            (uint16_t)(((uint16_t)(uint8_t)i0 << 8) | (uint8_t)q0);
+        ring[(start + n * 2u + 1u) & (A9000_BURST_SAMPLES - 1u)] =
+            (uint16_t)(((uint16_t)(uint8_t)i1 << 8) | (uint8_t)q1);
+    }
+
+    for (uint32_t k = 0; k < 1024u; ++k) {
+        uint32_t off = k << 2;
+        uint32_t base = (off >> 11) * 2048u + (((off << 1) & 0xff8u) >> 2);
+        put_le16(raw8k + (base +    0u) * 2u, ring[k * 4u + 0u]);
+        put_le16(raw8k + (base +    1u) * 2u, ring[k * 4u + 1u]);
+        put_le16(raw8k + (base + 1024u) * 2u, ring[k * 4u + 2u]);
+        put_le16(raw8k + (base + 1025u) * 2u, ring[k * 4u + 3u]);
+    }
+
+    a9000_decode_burst_cs8_mimo(raw8k, wr_ptr, A9000_FMT_CS8, b0, b1);
+    CHECK(memcmp(b0, exp_ch0, sizeof(exp_ch0)) == 0);
+    CHECK(memcmp(b1, exp_ch1, sizeof(exp_ch1)) == 0);
+
+    a9000_decode_burst_cs8_mimo(raw8k, wr_ptr, A9000_FMT_CF32, f0, f1);
+    for (uint32_t k = 0; k < A9000_MIMO_BURST_SAMPLES * 2u; ++k) {
+        CHECK(fabsf(f0[k] - (float)exp_ch0[k] / 128.0f) < 1e-6f);
+        CHECK(fabsf(f1[k] - (float)exp_ch1[k] / 128.0f) < 1e-6f);
+    }
+
+    a9000_decode_burst_cs8_mimo(raw8k, wr_ptr, A9000_FMT_CS16, s0, s1);
+    for (uint32_t k = 0; k < A9000_MIMO_BURST_SAMPLES * 2u; ++k) {
+        CHECK(s0[k] == (int16_t)((int16_t)exp_ch0[k] << 8));
+        CHECK(s1[k] == (int16_t)((int16_t)exp_ch1[k] << 8));
+    }
+
+    a9000_decode_burst_cs8_mimo(raw8k, wr_ptr, A9000_FMT_RAW14, s0, s1);
+    for (uint32_t k = 0; k < A9000_MIMO_BURST_SAMPLES * 2u; ++k) {
+        CHECK(s0[k] == (int16_t)((int16_t)exp_ch0[k] << 6));
+        CHECK(s1[k] == (int16_t)((int16_t)exp_ch1[k] << 6));
+    }
+}
+
 int main(void) {
     test_freq_to_chan();
     test_decode_raw14();
     test_decode_cs8();
-    printf("All liba9000sdr unit tests passed.\n");
+    test_decode_raw14_mimo();
+    test_decode_cs8_mimo();
+    printf("All liba9000sdr unit tests passed (SISO + 2x2 MIMO).\n");
     return 0;
 }

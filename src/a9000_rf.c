@@ -200,76 +200,110 @@ int a9000_set_frequency(a9000_dev_t *d, uint64_t freq_hz, uint32_t bw_hz,
     else                    d->bw_hz = 20000000u;
     if (actual_freq_hz) *actual_freq_hz = actual;
 
-    /* Re-arm ICAP clocks/tap and re-apply manual gain if active (channel switch resets PHY regs) */
+    /* Re-arm ICAP clocks/tap, refresh AGC baseline on auto channels, and re-apply manual gain */
     if (d->sample_rate_hz) a9k_icap_arm(d, d->sample_rate_hz);
-    if (d->gain_manual) a9000_set_gain(d, &d->gain);
+    for (uint8_t ch = 0; ch < A9000_MAX_CHANNELS; ++ch) {
+        if (d->gain_manual[ch]) {
+            a9000_set_gain_ch(d, ch, &d->gain[ch]);
+        } else {
+            d->gain_baseline_saved[ch] = false;
+        }
+    }
     return A9000_OK;
 }
 
 uint64_t a9000_get_frequency(const a9000_dev_t *d) { return d ? d->freq_hz : 0; }
 uint32_t a9000_get_bandwidth(const a9000_dev_t *d) { return d ? d->bw_hz : 0; }
 
-int a9k_gain_snapshot_baseline(a9000_dev_t *d) {
-    if (!d) return A9000_ERR_INVALID;
-    if (a9k_mcu_reg_rr(d, A9K_PHY_GAIN_C4,  &d->gain_baseline[0]) != A9000_OK) return A9000_ERR_USB;
-    if (a9k_mcu_reg_rr(d, A9K_PHY_GAIN_108, &d->gain_baseline[1]) != A9000_OK) return A9000_ERR_USB;
-    if (a9k_mcu_reg_rr(d, A9K_PHY_GAIN_150, &d->gain_baseline[2]) != A9000_OK) return A9000_ERR_USB;
+static int gain_snapshot_ch(a9000_dev_t *d, uint8_t ch) {
+    if (!d || ch >= A9000_MAX_CHANNELS) return A9000_ERR_INVALID;
+    if (a9k_mcu_reg_rr(d, A9K_PHY_GAIN_C4(ch),  &d->gain_baseline[ch][0]) != A9000_OK) return A9000_ERR_USB;
+    if (a9k_mcu_reg_rr(d, A9K_PHY_GAIN_108(ch), &d->gain_baseline[ch][1]) != A9000_OK) return A9000_ERR_USB;
+    if (a9k_mcu_reg_rr(d, A9K_PHY_GAIN_150(ch), &d->gain_baseline[ch][2]) != A9000_OK) return A9000_ERR_USB;
     /* Ensure baseline has force bits cleared */
-    d->gain_baseline[0] &= ~7u;
-    d->gain_baseline[2] &= ~0x80000000u;
-    d->gain_baseline_saved = true;
+    d->gain_baseline[ch][0] &= ~7u;
+    d->gain_baseline[ch][2] &= ~0x80000000u;
+    d->gain_baseline_saved[ch] = true;
     return A9000_OK;
 }
 
+static int gain_restore_ch(a9000_dev_t *d, uint8_t ch) {
+    if (!d || ch >= A9000_MAX_CHANNELS) return A9000_ERR_INVALID;
+    if (!d->gain_baseline_saved[ch]) return A9000_OK;
+    a9k_mcu_reg_wr(d, A9K_PHY_GAIN_108(ch), d->gain_baseline[ch][1]);
+    a9k_mcu_reg_wr(d, A9K_PHY_GAIN_150(ch), d->gain_baseline[ch][2]);
+    a9k_mcu_reg_wr(d, A9K_PHY_GAIN_C4(ch),  d->gain_baseline[ch][0]);
+    d->gain_manual[ch] = false;
+    return A9000_OK;
+}
+
+int a9k_gain_snapshot_baseline(a9000_dev_t *d) {
+    if (!d) return A9000_ERR_INVALID;
+    int r0 = gain_snapshot_ch(d, 0u);
+    int r1 = gain_snapshot_ch(d, 1u);
+    return (r0 != A9000_OK) ? r0 : r1;
+}
+
 int a9k_gain_restore_baseline(a9000_dev_t *d) {
-    if (!d || !d->gain_baseline_saved) return A9000_OK;
-    a9k_mcu_reg_wr(d, A9K_PHY_GAIN_108, d->gain_baseline[1]);
-    a9k_mcu_reg_wr(d, A9K_PHY_GAIN_150, d->gain_baseline[2]);
-    a9k_mcu_reg_wr(d, A9K_PHY_GAIN_C4,  d->gain_baseline[0]);
-    d->gain_manual = false;
+    if (!d) return A9000_OK;
+    gain_restore_ch(d, 0u);
+    gain_restore_ch(d, 1u);
+    return A9000_OK;
+}
+
+int a9000_set_gain_manual_ch(a9000_dev_t *d, uint8_t ch, bool manual) {
+    if (!d || ch >= A9000_MAX_CHANNELS) return A9000_ERR_INVALID;
+    if (!d->gain_baseline_saved[ch]) {
+        int r = gain_snapshot_ch(d, ch);
+        if (r != A9000_OK) return r;
+    }
+    if (!manual) return gain_restore_ch(d, ch);
+    d->gain_manual[ch] = true;
+    return a9000_set_gain_ch(d, ch, &d->gain[ch]);
+}
+
+int a9000_set_gain_ch(a9000_dev_t *d, uint8_t ch, const a9000_gain_t *gain) {
+    if (!d || !gain || ch >= A9000_MAX_CHANNELS) return A9000_ERR_INVALID;
+    if (gain->lna > 5u || gain->lpf > 8u || gain->digital > 12u)
+        return A9000_ERR_INVALID;
+    if (!d->gain_baseline_saved[ch]) {
+        int r = gain_snapshot_ch(d, ch);
+        if (r != A9000_OK) return r;
+    }
+    d->gain[ch] = *gain;
+    d->gain_manual[ch] = true;
+
+    uint32_t lna = gain->lna, lpf = gain->lpf, dig = gain->digital;
+    uint32_t c4  = (d->gain_baseline[ch][0] & ~A9K_PHY_GAIN_C4_MASK) |
+                   7u | (lna << 8) | (lpf << 12) | (lna << 16) |
+                   (lpf << 20) | (lna << 24) | (lpf << 28);
+    uint32_t r108 = (d->gain_baseline[ch][1] & ~A9K_PHY_GAIN_108_MASK) |
+                    (dig << 24) | (dig << 16);
+    uint32_t r150 = (d->gain_baseline[ch][2] & ~A9K_PHY_GAIN_150_MASK) |
+                    0x80000000u | (lna << 20);
+
+    if (a9k_mcu_reg_wr(d, A9K_PHY_GAIN_108(ch), r108) != A9000_OK) return A9000_ERR_USB;
+    if (a9k_mcu_reg_wr(d, A9K_PHY_GAIN_150(ch), r150) != A9000_OK) return A9000_ERR_USB;
+    if (a9k_mcu_reg_wr(d, A9K_PHY_GAIN_C4(ch),  c4)   != A9000_OK) return A9000_ERR_USB;
+    return A9000_OK;
+}
+
+int a9000_get_gain_ch(const a9000_dev_t *d, uint8_t ch,
+                      bool *manual_out, a9000_gain_t *gain_out) {
+    if (!d || ch >= A9000_MAX_CHANNELS) return A9000_ERR_INVALID;
+    if (manual_out) *manual_out = d->gain_manual[ch];
+    if (gain_out)   *gain_out = d->gain[ch];
     return A9000_OK;
 }
 
 int a9000_set_gain_manual(a9000_dev_t *d, bool manual) {
-    if (!d) return A9000_ERR_INVALID;
-    if (!d->gain_baseline_saved) {
-        int r = a9k_gain_snapshot_baseline(d);
-        if (r != A9000_OK) return r;
-    }
-    if (!manual) return a9k_gain_restore_baseline(d);
-    d->gain_manual = true;
-    return a9000_set_gain(d, &d->gain);
+    return a9000_set_gain_manual_ch(d, 0u, manual);
 }
 
 int a9000_set_gain(a9000_dev_t *d, const a9000_gain_t *gain) {
-    if (!d || !gain) return A9000_ERR_INVALID;
-    if (gain->lna > 5u || gain->lpf > 8u || gain->digital > 12u)
-        return A9000_ERR_INVALID;
-    if (!d->gain_baseline_saved) {
-        int r = a9k_gain_snapshot_baseline(d);
-        if (r != A9000_OK) return r;
-    }
-    d->gain = *gain;
-    d->gain_manual = true;
-
-    uint32_t lna = gain->lna, lpf = gain->lpf, dig = gain->digital;
-    uint32_t c4  = (d->gain_baseline[0] & ~A9K_PHY_GAIN_C4_MASK) |
-                   7u | (lna << 8) | (lpf << 12) | (lna << 16) |
-                   (lpf << 20) | (lna << 24) | (lpf << 28);
-    uint32_t r108 = (d->gain_baseline[1] & ~A9K_PHY_GAIN_108_MASK) |
-                    (dig << 24) | (dig << 16);
-    uint32_t r150 = (d->gain_baseline[2] & ~A9K_PHY_GAIN_150_MASK) |
-                    0x80000000u | (lna << 20);
-
-    if (a9k_mcu_reg_wr(d, A9K_PHY_GAIN_108, r108) != A9000_OK) return A9000_ERR_USB;
-    if (a9k_mcu_reg_wr(d, A9K_PHY_GAIN_150, r150) != A9000_OK) return A9000_ERR_USB;
-    if (a9k_mcu_reg_wr(d, A9K_PHY_GAIN_C4,  c4)   != A9000_OK) return A9000_ERR_USB;
-    return A9000_OK;
+    return a9000_set_gain_ch(d, 0u, gain);
 }
 
 int a9000_get_gain(const a9000_dev_t *d, bool *manual_out, a9000_gain_t *gain_out) {
-    if (!d) return A9000_ERR_INVALID;
-    if (manual_out) *manual_out = d->gain_manual;
-    if (gain_out)   *gain_out = d->gain;
-    return A9000_OK;
+    return a9000_get_gain_ch(d, 0u, manual_out, gain_out);
 }

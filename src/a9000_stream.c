@@ -42,19 +42,28 @@ static int kick_uni_8a(a9000_dev_t *d) {
 }
 
 struct rx_ctx {
-    a9000_dev_t   *dev;
-    a9000_format_t fmt;
-    bool           use_cs8;
-    uint32_t       target_bursts;
-    a9000_rx_cb_t  cb;
-    void          *user_data;
-    a9000_stats_t  stats;
-    uint32_t       expect_seq;
-    int            active_urbs;
-    bool           cb_stopped;
-    bool           draining_done;
-    uint8_t        decode_buf[A9000_BURST_SAMPLES * 8u]; /* up to CF32 = 32 KiB */
+    a9000_dev_t    *dev;
+    a9000_format_t  fmt;
+    a9000_rx_mode_t rx_mode;
+    bool            use_cs8;
+    uint32_t        target_bursts;
+    a9000_rx_cb_t   cb;
+    void           *user_data;
+    a9000_stats_t   stats;
+    uint32_t        expect_seq;
+    int             active_urbs;
+    bool            cb_stopped;
+    bool            draining_done;
+    uint8_t         decode_buf[A9000_BURST_SAMPLES * 8u]; /* up to CF32 = 32 KiB */
 };
+
+static size_t fmt_elem_bytes(a9000_format_t fmt) {
+    switch (fmt) {
+    case A9000_FMT_CF32: return 8u;
+    case A9000_FMT_CS8:  return 2u;
+    default:             return 4u;
+    }
+}
 
 static void LIBUSB_CALL on_urb(struct libusb_transfer *x) {
     struct rx_ctx *c = (struct rx_ctx *)x->user_data;
@@ -77,22 +86,35 @@ static void LIBUSB_CALL on_urb(struct libusb_transfer *x) {
                     c->stats.seq_dropped += (uint64_t)(seq - c->expect_seq);
                 }
                 c->expect_seq = seq + 1u;
+                bool mimo = (c->rx_mode == A9000_RX_MIMO_2X2);
+                size_t n_per_ch = mimo ? A9000_MIMO_BURST_SAMPLES : A9000_BURST_SAMPLES;
                 c->stats.bursts_rx++;
-                c->stats.samples_rx += A9000_BURST_SAMPLES;
+                c->stats.samples_rx += n_per_ch;
 
                 a9000_burst_meta_t meta;
-                meta.burst_seq = seq;
-                meta.wr_ptr    = (uint16_t)(meta_w >> 16);
-                meta.is_cs8    = (uint8_t)(meta_w & 1u);
-                meta.reserved  = 0;
+                meta.burst_seq    = seq;
+                meta.wr_ptr       = (uint16_t)(meta_w >> 16);
+                meta.is_cs8       = (uint8_t)(meta_w & 1u);
+                meta.num_channels = mimo ? 2u : 1u;
 
                 if (c->cb && !c->cb_stopped && !atomic_load(&c->dev->stop_req)) {
-                    if (meta.is_cs8 && plen >= 8240u) {
-                        a9000_decode_burst_cs8(p + 48, meta.wr_ptr, c->fmt, c->decode_buf);
-                    } else if (!meta.is_cs8 && plen >= 16432u) {
-                        a9000_decode_burst_raw14(p + 48, meta.wr_ptr, c->fmt, c->decode_buf);
+                    if (mimo) {
+                        size_t ch_bytes = A9000_MIMO_BURST_SAMPLES * fmt_elem_bytes(c->fmt);
+                        uint8_t *ch0 = c->decode_buf;
+                        uint8_t *ch1 = c->decode_buf + ch_bytes;
+                        if (meta.is_cs8 && plen >= 8240u) {
+                            a9000_decode_burst_cs8_mimo(p + 48, meta.wr_ptr, c->fmt, ch0, ch1);
+                        } else if (!meta.is_cs8 && plen >= 16432u) {
+                            a9000_decode_burst_raw14_mimo(p + 48, meta.wr_ptr, c->fmt, ch0, ch1);
+                        }
+                    } else {
+                        if (meta.is_cs8 && plen >= 8240u) {
+                            a9000_decode_burst_cs8(p + 48, meta.wr_ptr, c->fmt, c->decode_buf);
+                        } else if (!meta.is_cs8 && plen >= 16432u) {
+                            a9000_decode_burst_raw14(p + 48, meta.wr_ptr, c->fmt, c->decode_buf);
+                        }
                     }
-                    if (c->cb(c->decode_buf, A9000_BURST_SAMPLES, &meta, c->user_data) != 0) {
+                    if (c->cb(c->decode_buf, n_per_ch, &meta, c->user_data) != 0) {
                         c->cb_stopped = true;
                         atomic_store(&c->dev->stop_req, true);
                     }
@@ -137,7 +159,7 @@ int a9000_stream_rx(a9000_dev_t *d, a9000_format_t fmt, uint32_t num_bursts,
     a9k_mmio_wr(d, MT_UDMA_WLCFG_0, wl0 & ~0x0020ffffu);
 
     bool use_cs8 = (fmt == A9000_FMT_CS8);
-    uint32_t wait_us = a9k_icap_wait_us_for_rate(d->sample_rate_hz);
+    uint32_t wait_us = a9k_icap_wait_us_for_rate(d->sample_rate_hz, d->rx_mode);
 
     a9k_mmio_wr(d, A9K_MBOX_ADDR + 0x00u, 1u);               /* mode = ICAP stream */
     a9k_mmio_wr(d, A9K_MBOX_ADDR + 0x04u, num_bursts);       /* 0 = continuous */
@@ -159,6 +181,7 @@ int a9000_stream_rx(a9000_dev_t *d, a9000_format_t fmt, uint32_t num_bursts,
     }
     c->dev = d;
     c->fmt = fmt;
+    c->rx_mode = d->rx_mode;
     c->use_cs8 = use_cs8;
     c->target_bursts = num_bursts;
     c->cb = cb;

@@ -529,6 +529,11 @@ int a9k_init_radio(a9000_dev_t *d) {
     return A9000_OK;
 }
 
+static bool is_supported_usb_id(uint16_t vid, uint16_t pid) {
+    return (vid == A9000_USB_VID_NETGEAR  && (pid == A9000_USB_PID_A9000  || pid == A9000_USB_PID_A8500)) ||
+           (vid == A9000_USB_VID_MEDIATEK && (pid == A9000_USB_PID_MT7925 || pid == A9000_USB_PID_MT6639));
+}
+
 int a9000_device_count(void) {
     libusb_context *ctx = NULL;
     if (libusb_init(&ctx) != 0) return A9000_ERR_USB;
@@ -538,8 +543,7 @@ int a9000_device_count(void) {
     for (ssize_t i = 0; i < n; ++i) {
         struct libusb_device_descriptor desc;
         if (libusb_get_device_descriptor(list[i], &desc) == 0 &&
-            desc.idVendor == A9000_USB_VID_NETGEAR &&
-            desc.idProduct == A9000_USB_PID_A9000) {
+            is_supported_usb_id(desc.idVendor, desc.idProduct)) {
             count++;
         }
     }
@@ -568,8 +572,7 @@ int a9000_open(a9000_dev_t **dev_out, int device_index,
     for (ssize_t i = 0; i < n; ++i) {
         struct libusb_device_descriptor desc;
         if (libusb_get_device_descriptor(list[i], &desc) == 0 &&
-            desc.idVendor == A9000_USB_VID_NETGEAR &&
-            desc.idProduct == A9000_USB_PID_A9000) {
+            is_supported_usb_id(desc.idVendor, desc.idProduct)) {
             if (found == device_index) {
                 if (libusb_open(list[i], &d->h) != 0) d->h = NULL;
                 break;
@@ -614,7 +617,11 @@ int a9000_open(a9000_dev_t **dev_out, int device_index,
 void a9000_close(a9000_dev_t *d) {
     if (!d) return;
     if (d->h) {
-        if (d->gain_manual) a9k_gain_restore_baseline(d);
+        if (d->gain_manual[0] || d->gain_manual[1]) a9k_gain_restore_baseline(d);
+        if (d->rx_mode == A9000_RX_MIMO_2X2) {
+            d->rx_mode = A9000_RX_SISO_CH0;
+            a9k_icap_arm(d, d->sample_rate_hz ? d->sample_rate_hz : 80000000u);
+        }
         if (d->hook_loaded && d->orig_8a_fn)
             a9k_mmio_wr(d, A9K_UNI_8A_SLOT_ADDR, d->orig_8a_fn);
         libusb_release_interface(d->h, 0);

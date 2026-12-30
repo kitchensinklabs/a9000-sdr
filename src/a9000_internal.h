@@ -87,10 +87,11 @@
 #define MCU_CMD_OPT_UNI                (1u << 1)
 #define MCU_CMD_OPT_SET                (1u << 2)
 
-/* Verified MT7925 PHY Manual RX Gain Registers */
-#define A9K_PHY_GAIN_C4           0x830000c4u
-#define A9K_PHY_GAIN_108          0x83000108u
-#define A9K_PHY_GAIN_150          0x83000150u
+/* Verified MT7925 PHY Manual RX Gain Registers (WF0 @ 0x83000000, WF1 @ 0x83010000) */
+#define A9K_PHY_GAIN_BASE(ch)     (0x83000000u + ((uint32_t)(ch) * 0x10000u))
+#define A9K_PHY_GAIN_C4(ch)       (A9K_PHY_GAIN_BASE(ch) + 0x0c4u)
+#define A9K_PHY_GAIN_108(ch)      (A9K_PHY_GAIN_BASE(ch) + 0x108u)
+#define A9K_PHY_GAIN_150(ch)      (A9K_PHY_GAIN_BASE(ch) + 0x150u)
 #define A9K_PHY_GAIN_C4_MASK      0xf7f7f707u
 #define A9K_PHY_GAIN_108_MASK     0x3f3f0000u
 #define A9K_PHY_GAIN_150_MASK     0x8070f000u
@@ -103,9 +104,11 @@
 #define A9K_ICAP_PHY_A1_00        0x830a1000u
 #define A9K_ICAP_PHY_A1_04        0x830a1004u
 #define A9K_ICAP_PHY_A1_08        0x830a1008u
+#define A9K_ICAP_PHY_A1_1C        0x830a101cu
 #define A9K_ICAP_PHY_A3_08        0x830a3008u
 #define A9K_ICAP_PHY_NODE         0x830ad440u
-#define A9K_ICAP_PHY_RATE         0x830ad448u
+#define A9K_ICAP_PHY_RATE_CH0     0x830ad448u
+#define A9K_ICAP_PHY_RATE_CH1     0x830ad44cu
 #define A9K_ICAP_PHY_CTRL         0x830ad468u
 
 struct a9000_dev {
@@ -119,14 +122,15 @@ struct a9000_dev {
     bool     hook_loaded;
     uint32_t orig_8a_fn;
 
-    uint64_t freq_hz;
-    uint32_t bw_hz;
-    uint32_t sample_rate_hz;
+    uint64_t        freq_hz;
+    uint32_t        bw_hz;
+    uint32_t        sample_rate_hz;
+    a9000_rx_mode_t rx_mode;
 
-    bool         gain_baseline_saved;
-    uint32_t     gain_baseline[3];
-    bool         gain_manual;
-    a9000_gain_t gain;
+    bool         gain_baseline_saved[A9000_MAX_CHANNELS];
+    uint32_t     gain_baseline[A9000_MAX_CHANNELS][3];
+    bool         gain_manual[A9000_MAX_CHANNELS];
+    a9000_gain_t gain[A9000_MAX_CHANNELS];
 
     atomic_bool  stop_req;
     atomic_bool  streaming;
@@ -166,6 +170,6 @@ int a9k_gain_restore_baseline(a9000_dev_t *d);
 
 /* ICAP (a9000_icap.c) */
 int a9k_icap_arm(a9000_dev_t *d, uint32_t rate_hz);
-uint32_t a9k_icap_wait_us_for_rate(uint32_t rate_hz);
+uint32_t a9k_icap_wait_us_for_rate(uint32_t rate_hz, a9000_rx_mode_t mode);
 
 #endif /* A9000_INTERNAL_H */

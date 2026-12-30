@@ -11,3 +11,5 @@ build/
 fw/
 *.log
 .DS_Store
+__pycache__/
+*.pyc

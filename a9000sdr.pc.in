@@ -1,0 +1,12 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: a9000sdr
+Description: Wideband tri-band 2x2 MIMO SDR driver for Netgear Nighthawk A9000 (MediaTek MT7925U)
+Version: @PROJECT_VERSION@
+Requires.private: libusb-1.0
+Libs: -L${libdir} -la9000sdr
+Libs.private: -lpthread -lm
+Cflags: -I${includedir}

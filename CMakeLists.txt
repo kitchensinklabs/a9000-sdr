@@ -51,10 +51,14 @@ target_include_directories(a9000sdr_static
 target_compile_options(a9000sdr_static PRIVATE -Wall -Wextra -Werror -O2)
 target_link_libraries(a9000sdr_static PUBLIC PkgConfig::LIBUSB Threads::Threads)
 
-# CLI receiver
+# CLI receiver & panoramic scanner
 add_executable(a9000_rx tools/a9000_rx.c)
 target_compile_options(a9000_rx PRIVATE -Wall -Wextra -Werror -O2)
 target_link_libraries(a9000_rx PRIVATE a9000sdr m)
+
+add_executable(a9000_scan tools/a9000_scan.c)
+target_compile_options(a9000_scan PRIVATE -Wall -Wextra -Werror -O2)
+target_link_libraries(a9000_scan PRIVATE a9000sdr m)
 
 # Offline unit tests
 if(BUILD_TESTS)
@@ -77,10 +81,15 @@ if(BUILD_SOAPYSDR)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS a9000sdr a9000sdr_static a9000_rx
+configure_file(a9000sdr.pc.in ${CMAKE_CURRENT_BINARY_DIR}/a9000sdr.pc @ONLY)
+
+install(TARGETS a9000sdr a9000sdr_static a9000_rx a9000_scan
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 install(FILES include/a9000sdr.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(PROGRAMS tools/a9000_spectrum.py DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/a9000sdr.pc
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
+)
+install(PROGRAMS tools/a9000_spectrum.py tools/a9000_plot_scan.py DESTINATION ${CMAKE_INSTALL_BINDIR})

@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libusb-1.0-0-dev libsoapysdr-dev soapysdr-tools \
+            python3 python3-numpy
+
+      - name: Configure CMake
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build (strict -Wall -Wextra -Werror)
+        run: cmake --build build -j
+
+      - name: Run offline unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Verify staged install and pkg-config
+        run: |
+          DESTDIR=$PWD/stage cmake --install build --prefix /usr/local
+          PKG_CONFIG_PATH=$PWD/stage/usr/local/lib/pkgconfig pkg-config --cflags --libs a9000sdr
+          test -f $PWD/stage/usr/local/bin/a9000_rx
+          test -f $PWD/stage/usr/local/bin/a9000_scan
+          python3 -m py_compile tools/a9000_spectrum.py tools/a9000_plot_scan.py
