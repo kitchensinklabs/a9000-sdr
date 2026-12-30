@@ -1060,14 +1060,40 @@ static bool upgrade_websocket(struct server_ctx *s, int fd, const char *req) {
 }
 
 static bool dir_has_index(const char *dir) {
-    char p[512];
-    snprintf(p, sizeof(p), "%s/index.html", dir);
+    char p[1024];
+    int n = snprintf(p, sizeof(p), "%s/index.html", dir);
+    if (n <= 0 || (size_t)n >= sizeof(p)) return false;
     struct stat st;
     return stat(p, &st) == 0 && S_ISREG(st.st_mode);
 }
 
 static const char *find_web_root(const char *explicit_root) {
+    static char resolved[1024];
     if (explicit_root && dir_has_index(explicit_root)) return explicit_root;
+
+    /* Prefer paths relative to the executable itself so invoking
+     * /path/to/build/a9000_web from any working directory just works. */
+    char exe[768];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (len > 0) {
+        exe[len] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = '\0';
+            static const char *rel_suffixes[] = {
+                "/../gui/web",
+                "/gui/web",
+                "/../share/a9000-sdr/web",
+            };
+            for (size_t i = 0; i < sizeof(rel_suffixes) / sizeof(rel_suffixes[0]); ++i) {
+                int n = snprintf(resolved, sizeof(resolved), "%s%s", exe, rel_suffixes[i]);
+                if (n > 0 && (size_t)n < sizeof(resolved) && dir_has_index(resolved)) {
+                    return resolved;
+                }
+            }
+        }
+    }
+
     static const char *cands[] = {
         "./gui/web",
         "../gui/web",
@@ -1078,7 +1104,10 @@ static const char *find_web_root(const char *explicit_root) {
     for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); ++i) {
         if (dir_has_index(cands[i])) return cands[i];
     }
-    return explicit_root ? explicit_root : "./gui/web";
+    const char *fallback = explicit_root ? explicit_root : "./gui/web";
+    fprintf(stderr, "[a9000_web] WARNING: index.html not found (checked exe-relative and CWD); "
+                    "pass -r <gui/web dir> (using %s)\n", fallback);
+    return fallback;
 }
 
 static void usage(const char *prog) {

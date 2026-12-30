@@ -19,8 +19,7 @@ import { A9000Dsp } from '../gui/web/dsp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
-const webBin = process.argv[2] || path.join(repoRoot, 'build', 'a9000_web');
-const webRoot = path.join(repoRoot, 'gui', 'web');
+const webBin = path.resolve(process.argv[2] || path.join(repoRoot, 'build', 'a9000_web'));
 
 const BIN_MAGIC = 0x39414951;
 const MSG_IQ_BURST = 1;
@@ -67,8 +66,10 @@ async function waitForListening(port, timeoutMs = 4000) {
   throw new Error('Timed out waiting for a9000_web to listen');
 }
 
+// Launch from /tmp without -r to verify executable-relative web_root auto-discovery
 const port = await pickFreePort();
-const proc = spawn(webBin, ['-D', '-H', '127.0.0.1', '-p', String(port), '-r', webRoot], {
+const proc = spawn(webBin, ['-D', '-H', '127.0.0.1', '-p', String(port)], {
+  cwd: '/tmp',
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 
